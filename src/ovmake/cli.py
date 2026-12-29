@@ -4,6 +4,7 @@ Every command prints one JSON object. The exit code is 0 for a finished job, 1 w
 """
 import argparse
 import hashlib
+import io
 import json
 import sys
 import time
@@ -14,7 +15,6 @@ import numpy as np
 
 from .mesh import Refused
 
-ENGINE = "engine-1"  # the release that has ovslice for every system
 NEXT = "Show the replay to the person who owns the machine. Nothing is sent to a machine from here: a person starts it, with this very file (sha256 above)."
 
 
@@ -139,13 +139,17 @@ def engine(a):
     if not here:
         raise Refused("There is no slicing engine for this kind of computer yet. CNC and laser jobs work without it.")
     from . import printer
-    folder = Path(__file__).parents[2] / "ovslice"
-    folder.mkdir(exist_ok=True)
-    pack = folder / "ovslice.zip"
-    urllib.request.urlretrieve(f"https://github.com/amugoodbad229/ovmake/releases/download/{ENGINE}/ovslice-{here}.zip", pack)
-    with zipfile.ZipFile(pack) as z:
-        z.extractall(folder)
-    pack.unlink()
+    ask = lambda address: urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "ovmake"}), timeout=60)
+    with ask("https://api.github.com/repos/amugoodbad229/ovmake/releases/latest") as told:
+        pack = next(f for f in json.load(told)["assets"] if f["name"] == f"ovmake-{here}.zip")
+    with ask(pack["browser_download_url"]) as got:
+        data = got.read()
+    if "sha256:" + hashlib.sha256(data).hexdigest() != pack["digest"]:
+        raise Refused("The download was damaged on its way. Try again.")
+    root = Path(__file__).parents[2]
+    folder = root / "ovslice"
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        z.extractall(root, [n for n in z.namelist() if n.startswith("ovslice/")])
     exe = folder / ("ovslice.exe" if sys.platform == "win32" else "ovslice")
     exe.chmod(0o755)
     return {"ok": True, "engine": str(printer.engine())}

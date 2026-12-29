@@ -40,4 +40,4 @@ Multi-colour printing, 4 and 5 axes, turning, laser photo engraving, and the sli
 
 ## Licence
 
-AGPL-3.0, because it uses OrcaSlicer's engine. See [NOTICE.md](NOTICE.md). The engine is built in the open by [this workflow](.github/workflows/engine.yml) from the OrcaSlicer version in [engine/ORCA_TAG](engine/ORCA_TAG).
+AGPL-3.0, because it uses OrcaSlicer's engine. See [NOTICE.md](NOTICE.md). The engine is built in the open by [this workflow](.github/workflows/release.yml) from the OrcaSlicer version in [engine/ORCA_TAG](engine/ORCA_TAG).

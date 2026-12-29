@@ -9,3 +9,5 @@ orca/
 prefix/
 *.gcode
 *.nc
+/ovslice/
+/*.zip
