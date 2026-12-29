@@ -191,8 +191,8 @@ def fits(tris, machine):
         raise Refused(f"The part is {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm and the printer has room for {room[0]:.0f} x {room[1]:.0f} x {room[2]:.0f} mm.")
 
 
-def slice(parts, out, presets, copies=1, supports=None, changes=None, zone=None):
-    """Runs the engine: (its answer, statistics, moves, names of the features). zone: (closed bodies as triangles, percent of infill inside them)."""
+def slice(parts, out, presets, copies=1, supports=None, changes=None, zones=()):
+    """Runs the engine: (its answer, statistics, moves, names of the features). zones: (closed bodies as triangles, percent of infill inside them); where they overlap, the last one counts."""
     tool = engine()
     presets = {k: dict(v) for k, v in presets.items()}
     if supports is not None:
@@ -216,9 +216,9 @@ def slice(parts, out, presets, copies=1, supports=None, changes=None, zone=None)
             words += [f"--{kind}", str(file)]
         # The engine cannot write to a name without a folder.
         words += ["--out", str(Path(out).resolve()), "--statistics", str(folder / "s.json"), "--moves", str(folder / "m.bin"), "--copies", str(copies)]
-        if zone:
-            mesh.write(folder / "zone.stl", zone[0])
-            words += ["--zone", str(folder / "zone.stl"), "--zone-infill", str(zone[1])]
+        for k, (tris, percent) in enumerate(zones):
+            mesh.write(folder / f"zone_{k}.stl", tris)
+            words += ["--zone", str(folder / f"zone_{k}.stl"), "--zone-infill", str(percent)]
         ran = subprocess.run([*words, *map(str, parts)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         try:
             answer = json.loads(ran.stdout.strip().splitlines()[-1])
@@ -226,8 +226,8 @@ def slice(parts, out, presets, copies=1, supports=None, changes=None, zone=None)
             raise Refused(f"The slicing engine stopped (code {ran.returncode}). {ran.stderr.strip()[-300:]}") from None
         if not answer.get("ok"):
             raise Refused(answer.get("error", "The slicing engine refused this part."))
-        if zone and not answer.get("zone"):
-            raise Refused("This slicing engine is too old for --strong. Fetch the new one with: sprue engine")
+        if zones and int(answer.get("zones", 0)) != len(zones):
+            raise Refused("This slicing engine is too old for --strong and --zone. Fetch the new one with: sprue engine")
         moves = np.fromfile(folder / "m.bin", "<f4").reshape(-1, 10)
         return answer, json.loads((folder / "s.json").read_text("utf-8")), moves
 
@@ -251,6 +251,15 @@ def strong(tris, boxes, turn, process):
     if (zone.min((0, 1)) > tris.max((0, 1))).any() or (zone.max((0, 1)) < tris.min((0, 1))).any():
         raise Refused("The box for --strong lies outside the part.")
     return zone, min(2 * usual, 50.0), usual
+
+
+def skin(presets):
+    """How thick the walls round the infill are, in mm."""
+    first = lambda kind, key: str(_names(presets[kind].get(key) or "0")[0]).split(",")[0]
+    nozzle = float(first("machine", "nozzle_diameter")) or 0.4
+    wide = lambda key: float(first("process", key).rstrip("%")) * (nozzle / 100 if first("process", key).endswith("%") else 1)
+    usual = wide("line_width") or 1.125 * nozzle
+    return (wide("outer_wall_line_width") or usual) + max(0, int(first("process", "wall_loops")) - 1) * (wide("inner_wall_line_width") or usual)
 
 
 def wave(text, presets, answer, told, moves):

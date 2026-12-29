@@ -292,13 +292,26 @@ def test_a_box_gets_twice_the_infill_and_the_rest_keeps_its_own(tmp_path, capsys
         long.append(np.histogram(moves[fill, 0], np.linspace(wall.min(), wall.max(), 4), weights=way[fill])[0])
     assert long[1][0] == pytest.approx(long[0][0], rel=0.1) and long[1][2] == pytest.approx(2 * long[0][2], rel=0.15)
     assert answer(capsys, *words, "--strong", 100, 0, 0, 110, 10, 10)[0] == 1
+    # Zones from files, one inside the other: 15, 30 and 60 %. The outer one reaches out of the part, as it may.
+    wide, small = stl(tmp_path / "wide.stl", mesh.box((20, -1, -1), (61, 31, 21))), stl(tmp_path / "small.stl", mesh.box((40, -1, -1), (61, 31, 21)))
+    kept.clear()
+    code, told = answer(capsys, *words, "--zone", wide, 30, "--zone", small, 60)
+    if "too old" in told.get("why", ""):
+        pytest.skip(told["why"])
+    assert code == 0 and told["zones"] == [30, 60]
+    moves, features = kept[0]
+    way = np.linalg.norm(np.diff(moves[:, :3], axis=0, prepend=moves[:1, :3]), axis=1)
+    fill, wall = ((moves[:, 7] == 10) & (moves[:, 8] == features.index(f)) for f in ("Sparse infill", "Outer wall"))
+    thirds = np.histogram(moves[fill, 0], np.linspace(moves[wall, 0].min(), moves[wall, 0].max(), 4), weights=way[fill])[0]
+    assert thirds[1] == pytest.approx(2 * long[0][1], rel=0.2) and thirds[2] == pytest.approx(4 * long[0][2], rel=0.2)
+    assert answer(capsys, *words, "--zone", small, 160)[0] == 1
 
 
 def test_a_part_is_set_up_the_way_it_will_be_printed(tmp_path, capsys):
     turned = stl(tmp_path / "part.stl", ISLAND[:, ::-1] * (1, 1, -1))  # upside down: its floor hangs over the rim
     words = ("setup", turned, "--printer", "Bambu Lab P1S 0.4 nozzle", "--out", tmp_path)
     code, told = answer(capsys, *words)
-    assert code == 0 and told["fits"] and told["overhang_mm2"] > 1000 and "PETG" in told["materials"], told
+    assert code == 0 and told["fits"] and told["overhang_mm2"] > 1000 and "PETG" in told["materials"] and told["skin_mm"] == 0.87, told  # two walls of 0.42 and 0.45 mm
     code, best = answer(capsys, *words, "--then", "best", "--copies", 3)
     whole = mesh.read(best["part"])
     assert best["overhang_mm2"] == 0 and best["touches_plate_mm2"] == pytest.approx(3000) and best["part_mm"] == [60, 50, 14]

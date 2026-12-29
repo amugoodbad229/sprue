@@ -115,6 +115,15 @@ def cnc(a):
     return _release(a.out, "cam", files, about)
 
 
+def _percent(text):
+    try:
+        if 0 <= float(text) <= 100:
+            return float(text)
+    except ValueError:
+        pass
+    raise Refused(f"{text} is not a density of infill: a number from 0 to 100.")
+
+
 def print_(a):
     from . import mesh, printer, replay, setup, strong, waves
     parts, turns = [_solid(p) for p in a.part], [np.eye(3)] * len(a.part)
@@ -133,11 +142,15 @@ def print_(a):
         if a.supports == "on":
             raise Refused("--waves prints overhangs without support. Leave --supports out.")
         a.supports, changes = "off", {**changes, **waves.ENGINE}
-    about, zone = {}, None
+    about, zones = {}, []
+    if len(parts) > 1 and (a.strong or a.zone):
+        raise Refused("--strong and --zone are for one part at a time: they name places in that part.")
+    for file, percent in a.zone or []:
+        zones.append((_solid(Path(file)) @ turns[0].T, _percent(percent)))
+        about["zones"] = [z[1] for z in zones]
     if a.strong:
-        if len(parts) > 1:
-            raise Refused("--strong is for one part at a time: its corners are places in that part.")
         zone = printer.strong(parts[0], np.array(a.strong).reshape(-1, 2, 3), turns[0], {**presets["process"], **changes})
+        zones.append(zone[:2])
         about["strong"] = {"infill_percent": zone[1], "elsewhere_percent": zone[2]}
     draft, files = a.out / "print.gcode.part", a.part
     if a.orient or a.orient_strong:
@@ -145,7 +158,7 @@ def print_(a):
         for file, tris in zip(files, parts):
             mesh.write(file, tris)
     try:
-        answer, told, moves = printer.slice(files, draft, presets, a.copies, {"auto": None, "on": True, "off": False}[a.supports], changes, zone and zone[:2])
+        answer, told, moves = printer.slice(files, draft, presets, a.copies, {"auto": None, "on": True, "off": False}[a.supports], changes, zones)
         text = draft.read_bytes()
         if a.waves:
             text, about["waves"], moves = printer.wave(text.decode(), presets, answer, told, moves)
@@ -272,6 +285,7 @@ def main(words=None):
     act.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
     act.add_argument("--orient-strong", action="store_true", help="turn the part so that its layers come apart least easily")
     p.add_argument("--strong", type=float, nargs=6, action="append", metavar=("X", "Y", "Z", "X2", "Y2", "Z2"), help="a box in the part, by two corners in the mm of its file, that gets twice the infill: put it where a stress analysis shows the highest stress")
+    p.add_argument("--zone", nargs=2, action="append", metavar=("FILE", "PERCENT"), help="a closed STL in the place of the part in its file, and how dense the infill is inside it. May be given again: where zones overlap, the last one counts")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="any OrcaSlicer process setting, such as sparse_infill_density=30%%")
     p.set_defaults(run=print_)
 

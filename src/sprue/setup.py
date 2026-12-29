@@ -257,7 +257,7 @@ def show(tris, presets, copies, turn, then, face, film_path, scale=1.0):
     first = lambda key: printer._names(process.get(key) or "0")[0]
     return whole, {
         "printer": machine["name"], "bed_mm": [*(round(float(v), 1) for v in np.ptp(outline, axis=0)), high], "plate": process["curr_bed_type"], "plates": printer.plates(machine, presets["filament"]),
-        "process": process["name"], "layer_mm": float(first("layer_height")), "infill_percent": float(first("sparse_infill_density").rstrip("%")), "filament": presets["filament"]["name"], "materials": printer.materials(machine["name"]),
+        "process": process["name"], "layer_mm": float(first("layer_height")), "infill_percent": float(first("sparse_infill_density").rstrip("%")), "skin_mm": round(printer.skin(presets), 3), "filament": presets["filament"]["name"], "materials": printer.materials(machine["name"]),
         "part_mm": [round(float(v), 2) for v in size], "scale_percent": round(100 * scale, 2), "strength_percent": round(100 * float(strong.kept(stress, turn[2])[0])), "copies": copies, "turn": [round(float(v), 9) for v in turn.ravel()], "fits": why is None, "why_not": why,
         "overhang_mm2": round(float(area[hanging(part, steep)].sum()), 1), "touches_plate_mm2": round(float(area[(n[:, 2] < -0.9999) & (part[..., 2].max(1) < 0.05)].sum()), 1),
     }

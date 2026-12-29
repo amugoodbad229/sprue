@@ -160,6 +160,21 @@ The author broke 80 brackets of PLA. With 30 % in the stressed 15 % of the volum
 
 **Limits.** One shape, one plastic, one steady load. A test here checks that the infill doubles inside the box and stays as it was outside; the strength of your part is not checked.
 
+### 2.6 Zones from a stress analysis (`--zone`)
+
+`--zone FILE PERCENT` gives the infill inside a closed STL a density of its own, and may be given again. Where zones overlap the last one counts, so zones that lie inside each other go from the outside in. The files are in the coordinates of the part. `sprue setup` tells how thick the walls round the infill are (`skin_mm`), because an analysis needs that.
+
+Where the zones come from is not the business of a slicer. OpenVertical computes them: you click the faces that are held and pushed, and it finds how dense the infill has to be. The idea is that of [Strecs3D](https://github.com/tomohiron907/Strecs3D) by Tomohiro Taniguchi; the computation is our own:
+
+1. The part is meshed with quadratic tetrahedra. The walls are solid plastic, the rest is gyroid infill.
+2. Infill filled to the share d has the stiffness `d − (1 − d)^0.77 · d^1.2` of solid plastic ([Bean, Vel, Lopez-Anido, 2025](https://doi.org/10.1007/s40964-025-01200-7), equation 8) and the strength `d^2.2`. The power is ours: it meets the gyroids that [Netto, Sardinha and Leite](https://www.sciencedirect.com/science/article/pii/S0167663624001431) crushed, 9 to 40 % full, at 0.91 of their strength on average.
+3. Where the stress times the safety is above that strength the infill gets denser, elsewhere thinner, 10 to 80 %. As this moves the load, the stress is computed again, until 95 % of the infill changes by less than 3 %.
+4. The densities are split into at most four zones, so that they take the least plastic and no place gets less than it needs. A zone more has to save 1 % of the plastic: [Ebrahimi, 2026](https://doi.org/10.1016/j.rineng.2026.111584) found nothing gained by going from five to seven, and stress jumps where zones meet.
+
+**Checked.** Walled beams bend within 2 % of the textbook. For the ten kinds of brackets of 2.5, the load at which the computed walls reach their strength is 43 to 73 % of the load at which the real ones broke. So the number is on the safe side, and it is not a prediction of when a part breaks. The infill reaches its strength long before that (at 11 to 51 %), and the bracket still holds.
+
+**Limits.** Steady loads, plastic that bends back, layers that hold half as well as the plastic itself. No heat, no knocks, no fatigue.
+
 ## 3. CNC milling
 
 Three axes, from one side, from both, or from every side the part needs. The part stands in a block; zero is the front left corner on its top.

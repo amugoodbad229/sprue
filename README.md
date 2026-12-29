@@ -53,6 +53,7 @@ For each job we read several papers and compared them. [What we read, and why it
 | Supports that cost less and come off | `print --supports on` | 42 % less plastic and 32 % less time than grid supports, on 20 parts | [Boaventura et al., 2025](docs/papers.md#3d-printing-supports) |
 | The way up that needs the least support | `setup --then best`, `print --orient` | 15 to 73 % less support than as delivered, on 7 public shapes | [de Castro, Sacht, 2026](https://doi.org/10.5753/jbcs.2026.8759) |
 | More infill where the stress is | `print --strong` | 53 % more load for 13 % more time in the author's 80 broken brackets; not tested by us | [Noor, 2026](https://doi.org/10.3390/polym18192321) |
+| Zones of infill, each as dense as a stress analysis asks for | `print --zone` | the infill reaches its strength at 3 to 6 times the load of the same plastic spread evenly, on 2 brackets; computed. For the 80 broken brackets the analysis gives 43 to 73 % of the load they broke at | [Bean et al., 2025](https://doi.org/10.1007/s40964-025-01200-7); [Strecs3D](https://github.com/tomohiron907/Strecs3D) |
 | Parts packed on a sheet | `laser` | 10 to 100 % more parts on the first sheet than before | [Fornlund, 2026](https://arxiv.org/abs/2612.29492) |
 | Feed that follows the cutting force | `cnc`, always on | highest load 1.8 → 1.0 times normal, clearing 15 to 23 % faster | [Zeng et al., 2025](https://doi.org/10.1016/j.cjme.2025.100102) |
 
