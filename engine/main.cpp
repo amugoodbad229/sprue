@@ -2,7 +2,7 @@
 //
 //   ovslice --machine m.json --process p.json --filament f.json --out part.gcode [--statistics s.json] [--moves m.bin] [--copies 2] [--zone z.stl --zone-infill 30] part.stl ...
 //
-// --zone: closed bodies in the place of the part in its file; the infill inside them gets a density of its own.
+// --zone: closed bodies in the place of the part in its file; the infill inside them gets a density of its own. It may be given again: where zones overlap, the last one counts.
 // The three JSON files are complete presets: every value they inherit is already filled in.
 // It prints one JSON object. The exit code is 0 for a good slice, 1 when the engine refused, 2 for wrong arguments.
 #include <cmath>
@@ -115,8 +115,14 @@ int main(int argc, char **argv)
     boost::nowide::args utf8(argc, argv);
     std::map<std::string, std::string> given;
     std::vector<std::string> parts;
+    std::vector<std::pair<std::string, double>> zones; // file, percent
     for (int i = 1; i < argc; ++i) {
         const std::string word = argv[i];
+        if (word == "--zone" && i + 3 < argc && std::string(argv[i + 2]) == "--zone-infill") {
+            zones.emplace_back(argv[i + 1], std::stod(argv[i + 3]));
+            i += 3;
+            continue;
+        }
         if (word.rfind("--", 0) == 0 && i + 1 < argc)
             given[word.substr(2)] = argv[++i];
         else
@@ -144,16 +150,17 @@ int main(int argc, char **argv)
         for (const std::string &part : parts)
             for (const ModelObject *object : Model::read_from_file(part).objects)
                 model.add_object(*object);
-        if (given.count("zone")) {
-            const Model zone = Model::read_from_file(given["zone"]);
+        for (const auto &[file, percent] : zones) {
+            const Model zone = Model::read_from_file(file);
             for (ModelObject *object : model.objects)
                 for (const ModelVolume *body : zone.objects.at(0)->volumes) {
                     TriangleMesh mesh = body->mesh();
                     mesh.transform(body->get_matrix());
                     ModelVolume *own = object->add_volume(std::move(mesh), ModelVolumeType::PARAMETER_MODIFIER);
-                    own->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(std::stod(given["zone-infill"])));
+                    own->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(percent));
                 }
             answer["zone"] = true;
+            answer["zones"] = zones.size();
         }
         place(model, config, copies);
 
