@@ -92,7 +92,7 @@ def cnc(a):
 def print_(a):
     from . import printer, replay
     parts = [_solid(p) for p in a.part]
-    presets = printer.choose(a.printer, a.material, a.quality)
+    presets = printer.choose(a.printer, a.material, a.quality, a.plate)
     for tris in parts:
         if not a.orient:
             printer.fits(tris, presets["machine"])
@@ -107,8 +107,8 @@ def print_(a):
     finally:
         draft.unlink(missing_ok=True)
     about = {
-        "machine": "printer", "engine": answer["engine"], "printer": presets["machine"]["name"], "process": presets["process"]["name"], "filament": presets["filament"]["name"],
-        "part_mm": [round(float(v), 2) for v in np.ptp(whole, axis=(0, 1))], "copies": a.copies, "supports": a.supports, **found, "warnings": answer["warnings"], "statistics": told, "replay": [str(a.out / "print.glb")],
+        "machine": "printer", "engine": answer["engine"], "printer": presets["machine"]["name"], "process": presets["process"]["name"], "filament": presets["filament"]["name"], "plate": presets["process"]["curr_bed_type"],
+        "part_mm": [round(float(v), 2) for v in np.ptp(whole, axis=(0, 1))], "copies": a.copies, "supports": a.supports, **found, "warnings": answer["warnings"], "statistics": told, "before": f"The bed temperature is for a {presets['process']['curr_bed_type']}. If another plate is in the printer, name it with --plate.", "replay": [str(a.out / "print.glb")],
     }
     return _release(a.out, "print", {"print.gcode": text}, about)
 
@@ -161,6 +161,7 @@ def engine(a):
 
 
 def main(words=None):
+    from . import printer
     top = argparse.ArgumentParser(prog="ovmake", description="Turns a part into a checked program for a 3D printer, CNC mill or laser cutter, with a replay of the whole job.")
     kinds = top.add_subparsers(dest="kind", required=True)
 
@@ -169,6 +170,7 @@ def main(words=None):
     p.add_argument("--printer", required=True, help='for example "Bambu Lab P1S 0.4 nozzle"; see: ovmake printers')
     p.add_argument("--material", default="PLA")
     p.add_argument("--quality", choices=("draft", "normal", "fine"), default="normal")
+    p.add_argument("--plate", choices=printer.PLATES[1:], help="the build plate in the printer; the bed temperature depends on it")
     p.add_argument("--supports", choices=("auto", "on", "off"), default="auto", help="auto keeps what the printer's settings say")
     p.add_argument("--copies", type=int, default=1)
     p.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")

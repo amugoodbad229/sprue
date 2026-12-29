@@ -16,6 +16,7 @@ from . import mesh
 from .mesh import Refused
 
 LIBRARY = "OrcaFilamentLibrary"  # filaments every maker builds on
+PLATES = ["", "Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Textured Cool Plate", "Supertack Plate"]  # numbered like this in some presets
 QUALITY = {"draft": 0.28, "normal": 0.20, "fine": 0.12}  # layer height for a 0.4 mm nozzle
 
 
@@ -85,7 +86,17 @@ def _fitting(maker, kind, machine, told):
     return out
 
 
-def choose(printer, material="PLA", quality="normal"):
+def _plate(machine):
+    """The build plate OrcaSlicer takes when nobody chose one. The temperature of the bed depends on it."""
+    own = str(machine.get("default_bed_type") or "")
+    if own.isdigit() and 0 < int(own) < len(PLATES):
+        return PLATES[int(own)]
+    if own in PLATES[1:]:
+        return own
+    return "Cool Plate" if not own and machine.get("printer_model") in ("Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E") else "High Temp Plate"
+
+
+def choose(printer, material="PLA", quality="normal", plate=None):
     """(machine, process, filament) presets for a printer by name, each complete."""
     found = next(((n, m) for n, m in _pack("index") if n.lower() == printer.lower()), None)
     if not found:
@@ -113,7 +124,7 @@ def choose(printer, material="PLA", quality="normal"):
         raise Refused(f"{name} has no settings for {material}. It has: {', '.join(kinds)}.")
     usual = _names(machine.get("default_filament_profile"))
     filament = next((n for n in usual if n in same), None) or min(same, key=lambda n: (n not in _pack(maker)["filament"], "generic" not in n.lower(), len(n), n))
-    return {k: {**v, "name": n} for k, n, v in (("machine", name, machine), ("process", process, processes[process]), ("filament", filament, filaments[filament]))}
+    return {k: {**v, "name": n} for k, n, v in (("machine", name, machine), ("process", process, {**processes[process], "curr_bed_type": plate or _plate(machine)}), ("filament", filament, filaments[filament]))}
 
 
 def engine():

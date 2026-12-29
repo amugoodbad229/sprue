@@ -39,6 +39,7 @@ def stl(path, tris):
 
 POCKET = solid((0,), (40, 30, 0), (40, 30, 12), (9, 12), (9, 5), (5,))
 BOWL = solid((0,), (40, 30, 0), (40, 30, 12), *[(12 * math.cos(t), 12 - 8 * math.sin(t)) for t in np.linspace(0, math.pi / 2, 24)[:-1]], (4,))
+ISLAND = solid((0,), (60, 50, 0), (60, 50, 14), (20, 14), (20, 5), (5, 5), (5, 11), (11,))
 PLATE = solid((5, 3), (5, 0), (40, 30, 0), (40, 30, 3), (5, 3))
 
 
@@ -49,7 +50,7 @@ def test_a_part_is_measured_and_a_broken_one_is_seen():
     assert np.isclose(abs(normals[:, 2]), 1).any() and np.allclose(np.linalg.norm(normals, axis=1), 1)
 
 
-@pytest.mark.parametrize("part", [POCKET, BOWL], ids=["pocket", "bowl"])
+@pytest.mark.parametrize("part", [POCKET, BOWL, ISLAND], ids=["pocket", "bowl", "island"])
 def test_the_mill_leaves_the_part_and_nothing_else(part):
     block, jobs, _ = mill.plan(part)
     told, *_ = check.run(block, jobs)
@@ -116,6 +117,7 @@ def test_the_laser_refuses_what_harms_or_cannot_work(tmp_path):
 def test_printers_come_with_complete_settings():
     told = printer.choose("Bambu Lab P1S 0.4 nozzle", "PLA")
     assert printer.bed(told["machine"]) == (256, 256, 250) and told["process"]["layer_height"] == "0.2"
+    assert printer._plate({"default_bed_type": "4"}) == "Textured PEI Plate" and told["process"]["curr_bed_type"] == "High Temp Plate" and printer.choose("Bambu Lab X1 Carbon 0.4 nozzle")["process"]["curr_bed_type"] == "Cool Plate"
     assert len(printer.printers()) > 1200 and "Prusa MK4S 0.4 nozzle" in printer.printers("mk4s")
     with pytest.raises(mesh.Refused, match="No printer"):
         printer.choose("a toaster")
@@ -144,4 +146,5 @@ def test_a_print_is_as_large_as_the_part(tmp_path, capsys):
     code, told = answer(capsys, "print", stl(tmp_path / "part.stl", POCKET), "--printer", "Prusa MK4S 0.4 nozzle", "--out", tmp_path)
     assert code == 0, told
     assert told["footprint_error_mm"] < 0.3 and told["printed_height_mm"] == pytest.approx(12, abs=0.21) and (tmp_path / "print.glb").is_file()
-    assert "M104" in (tmp_path / "print.gcode").read_text("utf-8")
+    text = (tmp_path / "print.gcode").read_text("utf-8")
+    assert told["plate"] == "High Temp Plate" and "\nM140 S60" in text and "\nM104 " in text

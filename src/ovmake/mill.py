@@ -6,6 +6,7 @@ already gone by the same bite each time, so the load on the tool stays even. Pro
 block, on its top.
 """
 import math
+import os
 
 import numpy as np
 import opencamlib as ocl
@@ -47,16 +48,19 @@ class Block:
         self.outline = [sh.box((0, 0), self.size)]
         self.normals = mesh.normals(self.tris)[0]
         self.lowest = self.tris[..., 2].min(1)
-        self.kept = {}
+        self.kept, self.dark = {}, {}
         self.filled = []  # holes left to the drill
 
     def shadow(self, z):
         """Everything of the part above z, seen from above. A level face at z itself is not in the way of a tool standing on it."""
         z = round(z, 4)
-        if z not in self.kept:
+        if z not in self.dark:
             over = (self.normals[:, 2] > 1e-6) & (self.lowest > z + 1e-3)
-            self.kept[z] = sh.union([*mesh.section(self.tris, z + 1e-3), *self.tris[over][..., :2]])
-        return sh.union([*self.kept[z], *self.filled]) if self.filled else self.kept[z]
+            higher = min((h for h in self.dark if h > z), default=None)  # what was dark further up is dark here too
+            if higher is not None:
+                over &= self.lowest <= higher + 1e-3
+            self.dark[z] = sh.union([*self.dark.get(higher, []), *mesh.section(self.tris, z + 1e-3), *self.tris[over][..., :2]])
+        return sh.union([*self.dark[z], *self.filled]) if self.filled else self.dark[z]
 
     def room(self, z, radius, leave=0.0):
         """Where the middle of a tool may be at z, as [(outline, holes)]."""
@@ -184,9 +188,9 @@ class Program:
             self.go(*p, feed or self.tool["feed"])
 
 
-def _join(program, paths, z, top, r):
-    """Runs flat paths at z. It stays down between two of them when the way is already clear."""
-    done = []
+def _join(program, paths, z, top, r, room):
+    """Runs flat paths at z. It stays down between two of them when the way is already clear and inside `room`, where the tool may be."""
+    done, room = [], sh.grow(room, 0.02) if len(paths) else []
     for entry, path in paths:
         x, y = path[0]
         here = program.at()
@@ -201,7 +205,7 @@ def _join(program, paths, z, top, r):
             program.follow(np.c_[ex + wide * np.cos(a[:25]), ey + wide * np.sin(a[:25]), np.full(25, z)])
             program.go(x, y, z, program.tool["feed"])
             done.append(_disc(ex, ey, wide))
-        elif here is not None and abs(here[2] - z) < 1e-6 and _open(here, (x, y), done, r):
+        elif here is not None and abs(here[2] - z) < 1e-6 and _open(here, (x, y), done, r, room):
             program.go(x, y, z, program.tool["feed"])
         else:
             program.over(x, y, min(top + 0.5, SAFE))
@@ -211,7 +215,7 @@ def _join(program, paths, z, top, r):
         done.append(path)
 
 
-def _open(a, b, done, r):
+def _open(a, b, done, r, room):
     """Whether the straight way from a to b was cut before: every point of it is close to a path already run."""
     a, b = np.array(a[:2]), np.array(b)
     size = np.linalg.norm(b - a)
@@ -221,7 +225,7 @@ def _open(a, b, done, r):
         return False
     spots = a + (b - a) * np.linspace(0, 1, max(3, int(size / (0.3 * r))))[:, None]
     near = np.concatenate(done[-60:])
-    return bool((np.hypot(*(spots[:, None] - near[None]).transpose(2, 0, 1)).min(1) < 0.55 * r).all())
+    return bool(sh.within(spots, room).all()) and bool((np.hypot(*(spots[:, None] - near[None]).transpose(2, 0, 1)).min(1) < 0.55 * r).all())
 
 
 def _levels(top, floors, bottom, step):
@@ -236,8 +240,9 @@ def _levels(top, floors, bottom, step):
 
 
 def surface(tris):
+    """The part for `drop`: a tool from above only ever touches what faces up."""
     s = ocl.STLSurf()
-    for t in tris:
+    for t in tris[mesh.normals(tris)[0][:, 2] > 1e-6]:
         s.addTriangle(ocl.Triangle(*[ocl.Point(*map(float, p)) for p in t]))
     return s
 
@@ -252,6 +257,7 @@ def drop(surf, cut, xy, floor=-1e4):
     job = ocl.BatchDropCutter()
     job.setSTL(surf)
     job.setCutter(cut)
+    job.setThreads(os.cpu_count() or 1)
     for x, y in np.asarray(xy, float).tolist():
         job.appendPoint(ocl.CLPoint(x, y, floor))
     job.run()
@@ -260,7 +266,7 @@ def drop(surf, cut, xy, floor=-1e4):
     return np.array([p.z for p in points]), np.array([(c.x, c.y, c.z) for c in touch])
 
 
-def curved(block, spec, floor, height, pitch=0.2):
+def curved(block, spec, floor, height, pitch=0.1):
     """Back and forth over everything that is neither level nor upright, as runs of points (n, 3)."""
     n = block.normals[:, 2]
     slope = (n > 0.02) & (n < 0.9995) & (block.lowest >= floor - 1e-6)
@@ -283,17 +289,35 @@ def curved(block, spec, floor, height, pitch=0.2):
     if not runs:
         return []
     surf, cut = surface(block.tris), cutter(spec)
-    xy, own = np.concatenate(runs), np.repeat(np.arange(len(runs)), list(map(len, runs)))
+    parts, own, link = [runs[0]], [0], [False]  # link: the way over to the next run, when that is near
+    for run in runs[1:]:
+        gap = np.linalg.norm(run[0] - parts[-1][-1])
+        if gap < spec["diameter"]:
+            n = max(2, math.ceil(gap / pitch))
+            parts.append(parts[-1][-1] + (run[0] - parts[-1][-1]) * np.arange(1, n)[:, None] / n)
+            own, link = [*own, own[-1]], [*link, True]
+        parts.append(run)
+        own, link = [*own, own[-1] + (gap >= spec["diameter"])], [*link, False]
+    sizes = list(map(len, parts))
+    xy, own, link = np.concatenate(parts), np.repeat(own, sizes), np.repeat(link, sizes)
     path = np.c_[xy, drop(surf, cut, xy, floor)[0]]
+    ends = np.where(link, np.nan, path[:, 2])  # beside the part a link does not go down further than its two ends
+    before, after = np.arange(len(ends)), np.arange(len(ends))
+    before[link], after[link] = 0, len(ends)
+    before, after = np.maximum.accumulate(before), np.minimum.accumulate(after[::-1])[::-1]
+    least = np.where(link, np.minimum(ends[before], ends[after]), floor)
+    path[:, 2] = np.maximum(path[:, 2], least)
     unsure = np.r_[own[1:] == own[:-1], False]  # the way from this point to the next
     for _ in range(5):  # halve every step that is not straight on the part
         at = np.flatnonzero(unsure)
         if not len(at):
             break
         middle = (path[at] + path[at + 1]) / 2
-        z, _ = drop(surf, cut, middle[:, :2], floor)
+        lower = np.minimum(least[at], least[at + 1])
+        z = np.maximum(drop(surf, cut, middle[:, :2], floor)[0], lower)
         bent = abs(z - middle[:, 2]) > 0.005
         at, middle = at[bent], np.c_[middle[bent, :2], z[bent]]
+        least = np.insert(least, at + 1, lower[bent])
         path, own = np.insert(path, at + 1, middle, axis=0), np.insert(own, at + 1, own[at])
         unsure = np.zeros(len(path), bool)
         fresh = at + 1 + np.arange(len(at))
@@ -326,7 +350,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
     # 1. the bulk
     job, top = Program("Clear the bulk", big), 0.0
     for z in _levels(0.0, [f + leave for f in floors], bottom, big["down"]):
-        _join(job, clear(block, z, big, leave), z, top, rough / 2)
+        _join(job, clear(block, z, big, leave), z, top, rough / 2, [loop for outer, islands in block.room(z, rough / 2, leave) for loop in (outer, *islands)])
         top = z
     out.append(job)
     # 2. level floors, exactly
@@ -344,7 +368,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
             room = sh.both([outer, *islands], near)
             while room:
                 for loop in room:
-                    _join(job, [(None, sh.spaced(loop, 5))], z, z + leave + 0.2, finish / 2)
+                    _join(job, [(None, sh.spaced(loop, 5))], z, z + leave + 0.2, finish / 2, [outer, *islands])
                 room = sh.grow(room, -0.45 * finish)
     out.append(job)
     # 3. upright walls, exactly
@@ -360,7 +384,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
                 for loop in (outer, *islands):
                     if _edge(loop, block, finish / 2):
                         continue
-                    _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2)
+                    _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2, [outer, *islands])
     out.append(job)
     # 4. holes, before the ball could fall into them
     for wide in sorted({h[2] for h in drilled}):
@@ -381,14 +405,10 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
     # 5. curved and sloping faces
     job = Program("Finish the curved faces", dome)
     for run in curved(block, dome, bottom, scallop):
-        here = job.at()
-        near = here is not None and np.hypot(run[0, 0] - here[0], run[0, 1] - here[1]) < dome["diameter"]
-        if near and abs(run[0, 2] - here[2]) < dome["diameter"] / 2:
-            job.go(*run[0], dome["feed"])
-        else:
-            job.over(run[0, 0], run[0, 1], min(run[0, 2] + 1.5, SAFE))
-        xz = sh.thin(run[:, [0, 2]], 0.002)  # a run goes along x
-        job.follow(np.c_[xz[:, 0], np.full(len(xz), run[0, 1]), xz[:, 1]])
+        job.over(run[0, 0], run[0, 1], min(run[0, 2] + 1.5, SAFE))
+        for row in np.split(run, np.flatnonzero(np.diff(run[:, 1])) + 1):
+            xz = sh.thin(row[:, [0, 2]], 0.002) if len(row) > 2 else row[:, [0, 2]]
+            job.follow(np.c_[xz[:, 0], np.full(len(xz), row[0, 1]), xz[:, 1]])
     out.append(job)
     for job in out:
         if job.rows:
