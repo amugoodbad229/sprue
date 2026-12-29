@@ -166,7 +166,8 @@ def slice(parts, out, presets, copies=1, orient=False, supports=None, changes=No
             # A complete preset: nothing left to look up.
             file.write_text(json.dumps({**preset, "type": kind, "from": "User", "inherits": ""}), "utf-8")
             words += [f"--{kind}", str(file)]
-        words += ["--out", str(out), "--statistics", str(folder / "s.json"), "--moves", str(folder / "m.bin"), "--copies", str(copies)]
+        # The engine cannot write to a name without a folder.
+        words += ["--out", str(Path(out).resolve()), "--statistics", str(folder / "s.json"), "--moves", str(folder / "m.bin"), "--copies", str(copies)]
         ran = subprocess.run([*words, *(["--orient"] if orient else []), *map(str, parts)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         try:
             answer = json.loads(ran.stdout.strip().splitlines()[-1])

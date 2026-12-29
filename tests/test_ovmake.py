@@ -138,12 +138,13 @@ def test_the_command_line_answers_in_json_and_leaves_no_old_program(tmp_path, ca
     assert code == 0 and len(told["sides"]) == 2 and {p.name for p in out.glob("*.nc")} == {"cam.nc", "cam_back.nc"} and len(told["replay"]) == 2
 
 
-def test_a_print_is_as_large_as_the_part(tmp_path, capsys):
+def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     try:
         printer.engine()
     except mesh.Refused:
         pytest.skip("the slicing engine is not here")
-    code, told = answer(capsys, "print", stl(tmp_path / "part.stl", POCKET), "--printer", "Prusa MK4S 0.4 nozzle", "--out", tmp_path)
+    monkeypatch.chdir(tmp_path)  # and without --out: the program lands in the current folder
+    code, told = answer(capsys, "print", stl(tmp_path / "part.stl", POCKET), "--printer", "Prusa MK4S 0.4 nozzle")
     assert code == 0, told
     assert told["footprint_error_mm"] < 0.3 and told["printed_height_mm"] == pytest.approx(12, abs=0.21) and (tmp_path / "print.glb").is_file()
     text = (tmp_path / "print.gcode").read_text("utf-8")
