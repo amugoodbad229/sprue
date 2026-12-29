@@ -25,11 +25,21 @@ file(READ ${LIBSLIC3R_DIR}/CMakeLists.txt _text)
 foreach (_gone IN ITEMS
         "find_package(OpenCV REQUIRED core)" "find_package(assimp REQUIRED)" "find_package(OpenCASCADE REQUIRED)" "find_package(Draco REQUIRED)"
         "        opencv_world\n" "        assimp::assimp\n" "        \${OCCT_LIBS}\n" "        draco::draco\n" "        OpenSSL::Crypto\n"
-        "    TexturePainting.cpp\n" "    TextureToColor/TextureToColor.cpp\n" "    TextureToColor/ColorUtils.cpp\n" "    ObjColorUtils.cpp\n")
+        "    TexturePainting.cpp\n" "    TextureToColor/TextureToColor.cpp\n" "    TextureToColor/ColorUtils.cpp\n" "    ObjColorUtils.cpp\n"
+        "    SLAPrint.cpp\n" "    SLAPrintSteps.cpp\n" "    Format/SL1.cpp\n")
     string(REPLACE "${_gone}" "" _text "${_text}")
 endforeach ()
 string(REPLACE "if (WIN32)\n    # OCCT installs" "if (FALSE)\n    # OCCT installs" _text "${_text}")
 file(WRITE ${LIBSLIC3R_DIR}/CMakeLists.txt "${_text}")
+# Of the code for resin printers only the drain holes are left, which every model carries; hollowing needs OpenVDB.
+file(READ ${LIBSLIC3R_DIR}/SLA/Hollowing.cpp _text)
+if (_text MATCHES "openvdb")
+    string(FIND "${_text}" "indexed_triangle_set DrainHole::to_mesh() const" _from)
+    string(FIND "${_text}" "void cut_drainholes(" _to)
+    math(EXPR _long "${_to} - ${_from}")
+    string(SUBSTRING "${_text}" ${_from} ${_long} _text)
+    file(WRITE ${LIBSLIC3R_DIR}/SLA/Hollowing.cpp "#include <libslic3r/SLA/Hollowing.hpp>\n#include <libslic3r/SLA/SupportTreeMesher.hpp>\nnamespace Slic3r {\nnamespace sla {\n${_text}}}\n")
+endif ()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

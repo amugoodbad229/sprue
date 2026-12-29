@@ -310,7 +310,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
         faces = (block.normals[:, 2] > 0.02) & (block.lowest > bottom + 1e-3)
         bottom = float(block.lowest[faces].min())
     drilled = [h for h in holes(block, max(10.0, 1.6 * finish)) if h[2] < 1.6 * finish + 0.01] if not only_top else []
-    block.filled = [_disc(h[0], h[1], h[2] / 2 + 0.05).tolist() for h in drilled]
+    block.filled = [_disc(h[0], h[1], h[2] / 2 - 0.1).tolist() for h in drilled]  # thinner than the drill, which then takes it all
 
     # 1. the bulk
     job, top = Program("Clear the bulk", big), 0.0

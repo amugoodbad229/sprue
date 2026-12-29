@@ -72,7 +72,8 @@ jobs:
           here="$(pwd -W 2>/dev/null || pwd)"
           if [ "$RUNNER_OS" = Windows ]; then generator=(-A x64); else generator=(-G Ninja); fi
           cmake -S engine -B out "${generator[@]}" -DCMAKE_BUILD_TYPE=Release -DORCA_DIR="$here/orca" -DCMAKE_PREFIX_PATH="$here/prefix/usr/local" -DCMAKE_INSTALL_PREFIX="$here/ovslice"
-          cmake --build out --config Release --target ovslice --parallel 4
+          if [ "$RUNNER_OS" = Windows ]; then all=(); else all=(-- -k 0); fi  # every error at once
+          cmake --build out --config Release --target ovslice --parallel 4 "${all[@]}"
           cmake --install out --config Release
           ls -la ovslice
           ./ovslice/ovslice --version
