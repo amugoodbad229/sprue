@@ -103,3 +103,9 @@ def flats(tris):
     levels, index = np.unique(np.round(tris[up, 0, 2], 3), return_inverse=True)
     total = np.bincount(index, size[up]) if len(levels) else []
     return sorted(((float(z), float(a)) for z, a in zip(levels, total) if a > 0.5), reverse=True)
+
+
+def box(low, high):
+    """The triangles of a box."""
+    corners = np.array(np.meshgrid(*zip(low, high), indexing="ij"), float).reshape(3, -1).T
+    return corners[[[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]]

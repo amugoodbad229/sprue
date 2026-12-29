@@ -8,6 +8,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 # opencamlib has no build for a newer Python yet.
 requires-python = "==3.11.*"
 dependencies = [
+    "dunnock==2.0.0",
     "numpy>=2.3",
     "opencamlib>=2023.1.11",
     "raygeo>=2.10.1",

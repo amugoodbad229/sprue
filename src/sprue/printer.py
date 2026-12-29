@@ -157,8 +157,8 @@ def fits(tris, machine):
         raise Refused(f"The part is {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm and the printer has room for {room[0]:.0f} x {room[1]:.0f} x {room[2]:.0f} mm.")
 
 
-def slice(parts, out, presets, copies=1, orient=False, supports=None, changes=None):
-    """Runs the engine: (its answer, statistics, moves, names of the features)."""
+def slice(parts, out, presets, copies=1, supports=None, changes=None, zone=None):
+    """Runs the engine: (its answer, statistics, moves, names of the features). zone: (closed bodies as triangles, percent of infill inside them)."""
     tool = engine()
     presets = {k: dict(v) for k, v in presets.items()}
     if supports is not None:
@@ -182,15 +182,34 @@ def slice(parts, out, presets, copies=1, orient=False, supports=None, changes=No
             words += [f"--{kind}", str(file)]
         # The engine cannot write to a name without a folder.
         words += ["--out", str(Path(out).resolve()), "--statistics", str(folder / "s.json"), "--moves", str(folder / "m.bin"), "--copies", str(copies)]
-        ran = subprocess.run([*words, *(["--orient"] if orient else []), *map(str, parts)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if zone:
+            mesh.write(folder / "zone.stl", zone[0])
+            words += ["--zone", str(folder / "zone.stl"), "--zone-infill", str(zone[1])]
+        ran = subprocess.run([*words, *map(str, parts)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         try:
             answer = json.loads(ran.stdout.strip().splitlines()[-1])
         except (IndexError, ValueError):
             raise Refused(f"The slicing engine stopped (code {ran.returncode}). {ran.stderr.strip()[-300:]}") from None
         if not answer.get("ok"):
             raise Refused(answer.get("error", "The slicing engine refused this part."))
+        if zone and not answer.get("zone"):
+            raise Refused("This slicing engine is too old for --strong. Fetch the new one with: sprue engine")
         moves = np.fromfile(folder / "m.bin", "<f4").reshape(-1, 10)
         return answer, json.loads((folder / "s.json").read_text("utf-8")), moves
+
+
+def strong(tris, boxes, turn, process):
+    """Boxes of the part that get more infill: (their triangles, percent inside, percent elsewhere).
+
+    Twice the infill and never more than half full: in the 80 brackets broken by Noor, "Stress-Guided Localized Infill Variation for Improving
+    the Mechanical Efficiency of FDM-Printed L-Bracket Structures" (Polymers 2026, doi 10.3390/polym18192321), 30 % where the stress is high in a bracket of 15 % carried 53 % more, and 70 % did worse."""
+    usual = float(str(process.get("sparse_infill_density", "15%")).rstrip("%"))
+    if usual >= 50:
+        raise Refused(f"The part is {usual:g} % full already. --strong doubles the infill up to 50 %.")
+    zone = np.concatenate([mesh.box(np.minimum(*ends), np.maximum(*ends)) for ends in boxes]) @ turn.T
+    if (zone.min((0, 1)) > tris.max((0, 1))).any() or (zone.max((0, 1)) < tris.min((0, 1))).any():
+        raise Refused("The box for --strong lies outside the part.")
+    return zone, min(2 * usual, 50.0), usual
 
 
 def wave(text, presets, answer, told, moves):
@@ -215,7 +234,7 @@ def wave(text, presets, answer, told, moves):
     return new, facts, rows
 
 
-def check(parts, copies, moves, features, oriented=False):
+def check(parts, copies, moves, features):
     """What the finished toolpath weighs up to, beside the part itself."""
     laid = (moves[:, 7] == 10) & (moves[:, 3] > 0)
     names = np.array([features[int(f)] for f in moves[:, 8]])
@@ -226,10 +245,10 @@ def check(parts, copies, moves, features, oriented=False):
     told = {"part_mm3": round(sum(abs(mesh.volume(t)) for t in parts) * copies, 1), "laid_mm3": round(float(beads[laid].sum()), 1), "printed_height_mm": round(float(moves[laid, 2].max()), 3)}
     tall = max(float(np.ptp(t[..., 2])) for t in parts)
     step = float(np.percentile(h[laid], 99))
-    if not oriented and abs(told["printed_height_mm"] - tall) > step + 0.05:
+    if abs(told["printed_height_mm"] - tall) > step + 0.05:
         raise Refused(f"The print would be {told['printed_height_mm']} mm tall and the part is {tall:.2f} mm. Nothing was released.")
     walls = laid & np.isin(names, ("Outer wall", waves.NAME))
-    if len(parts) == copies == 1 and not oriented and walls.any():
+    if len(parts) == copies == 1 and walls.any():
         edge = np.ptp(moves[walls, :2], axis=0) + float(np.median(w[walls]))
         size = np.ptp(parts[0], axis=(0, 1))[:2]
         told["footprint_error_mm"] = round(float(np.abs(edge - size).max()), 3)

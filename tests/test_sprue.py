@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, setup, shapes, waves
+from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, setup, shapes, sides, waves
 from sprue.stock import Stock
 
 N = 96
@@ -110,6 +110,30 @@ def dxf(path, *lines):
     return path
 
 
+def test_nothing_stands_above_a_hole_that_starts_further_down():
+    step = solid((2.5, 8), (2.5, 0), (40, 30, 0), (40, 30, 20), (12, 20), (12, 8), (2.5, 8))
+    block, jobs, _ = mill.plan(step)
+    _, states, _, _, cell = check.run(block, jobs)
+    x, y = block.size[:2] / 2
+    assert jobs[0].title == "Clear the bulk" and any(job.title == "Drill 5 mm" for job in jobs)
+    assert states[1][int(y / cell), int(x / cell)] < block.high[2] - 11
+
+
+def test_a_part_is_milled_from_the_sides_it_needs(tmp_path, capsys):
+    """A long block with a groove in its top and one in its right side, too long to do either from its ends."""
+    x, z = (0, 10, 20, 32, 40), (0, 8, 16, 22, 30)
+    faces = np.concatenate([mesh.box((x[i], 0, z[k]), (x[i + 1], 70, z[k + 1])) for i in range(4) for k in range(4) if (i, k) not in ((1, 3), (3, 1))]).reshape(-1, 6, 3)
+    _, which, count = np.unique(faces.min(1) + faces.max(1), axis=0, return_inverse=True, return_counts=True)
+    tris = faces[count[which.ravel()] == 1].reshape(-1, 3, 3)  # without the walls between two blocks
+    assert mesh.open_edges(tris) == 0 and mesh.volume(tris) == pytest.approx((40 * 30 - 80 - 64) * 70)
+    turn, names, lost = sides.choose(tris, 6, 4)
+    assert names in (["top", "right", "underside"], ["top", "left", "underside"]) and lost == 0
+    code, told = answer(capsys, "cnc", stl(tmp_path / "side.stl", tris), "--every-side", "--out", tmp_path / "out")
+    assert code == 0 and [side["up"] for side in told["sides"]] == names and told["surface_finished_percent"] > 97
+    assert all(side["cut_into_part_mm"] < 0.05 and side["rapid_into_material"] == 0 for side in told["sides"])
+    assert all(o["stick_out_mm"] <= mill.REACH * float(o["tool"].split()[0]) + 1 for side in told["sides"] for o in side["operations"] if "mill" in o["tool"])
+
+
 def test_the_laser_cuts_the_drawing_with_its_own_width_taken_off(tmp_path):
     corners = [(0, 0), (60, 0), (60, 40), (0, 40)]
     sides = [("CUT", a, b) for a, b in zip(corners, corners[1:] + corners[:1])]
@@ -119,11 +143,32 @@ def test_the_laser_cuts_the_drawing_with_its_own_width_taken_off(tmp_path):
     svg = tmp_path / "a.svg"
     svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="5" y="5" width="40" height="40" stroke="#ff0000" fill="none"/><circle cx="25" cy="25" r="8" stroke="#ff0000" fill="none"/></svg>')
     for file, loops, length in ((drawing, 1, 200 + 50 + 0.3 * math.pi / 2), (stencil, 2, 140 + 10 * math.pi), (svg, 2, 160 + 16 * math.pi)):
-        jobs, design, facts = laser.plan(file, "plywood", 3)
+        [(jobs, design)], facts = laser.plan(file, "plywood", 3)
         rows, off = gcode.prove_laser(gcode.laser(jobs, "a"), jobs)
         told = laser.check(rows, design, facts)
         assert off < 0.002 and told["outside_sheet"] == 0 and told["shape_error_mm"] < 0.01 and told["loops"] == loops
         assert told["cut_length_mm"] == pytest.approx(length, abs=0.8)
+
+
+def test_parts_share_the_sheets(tmp_path):
+    ring = [np.c_[r * np.cos(a), r * np.sin(a)] for r in (48, 40) for a in [np.arange(N) * 2 * np.pi / N]]
+    svg = lambda name, *loops: (tmp_path / name).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="-100 -100 200 200">' + "".join(
+        f'<polygon points="{" ".join(f"{x:.4f},{y:.4f}" for x, y in loop)}" stroke="#ff0000" fill="none"/>' for loop in loops) + "</svg>") and tmp_path / name
+    bracket = svg("bracket.svg", [(0, 0), (60, 0), (60, 15), (15, 15), (15, 60), (0, 60)])
+    sheets, facts = laser.plan(bracket, "plywood", 3, copies=30)
+    held = [len(design) for _, design in sheets]
+    assert held[0] >= 24 and sum(held) == 30  # 15 on a sheet without turning them
+    for jobs, design in sheets:
+        told = laser.check(gcode.prove_laser(gcode.laser(jobs, "a"), jobs)[0], design, facts)
+        assert told["outside_sheet"] == 0 and told["shape_error_mm"] < 0.01 and sum(map(mesh.area, design)) == pytest.approx(len(design) * 1575, rel=1e-3)
+    # Three different parts on a sheet that only holds the ring: the others go in its hole, and are cut before it.
+    small, bar = svg("small.svg", [(0, 0), (30, 0), (0, 30)]), svg("bar.svg", [(0, 0), (40, 0), (40, 10), (0, 10)])
+    [(jobs, design)], facts = laser.plan([svg("ring.svg", *ring), small, bar], "plywood", 3, sheet=(104, 104))
+    assert len(design) == 4 and laser.check(gcode.prove_laser(gcode.laser(jobs, "a"), jobs)[0], design, facts)["shape_error_mm"] < 0.01
+    cuts = np.split(np.array(jobs[-1][1]), np.flatnonzero(np.array(jobs[-1][1])[:, 3] == 0)[1:])
+    assert [np.ptp(c[:, 0]) > 70 for c in cuts] == [False, False, True, True] and np.ptp(cuts[2][:, 0]) < np.ptp(cuts[3][:, 0])
+    with pytest.raises(mesh.Refused, match="room"):
+        laser.plan(bracket, "plywood", 3, sheet=(50, 50))
 
 
 def test_the_laser_refuses_what_harms_or_cannot_work(tmp_path):
@@ -181,6 +226,28 @@ def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     assert told["plate"] == "High Temp Plate" and "\nM140 S60" in text and "\nM104 " in text
 
 
+def test_a_box_gets_twice_the_infill_and_the_rest_keeps_its_own(tmp_path, capsys, monkeypatch):
+    try:
+        printer.engine()
+    except mesh.Refused:
+        pytest.skip("the slicing engine is not here")
+    kept = []
+    monkeypatch.setattr(printer, "check", lambda parts, copies, moves, features, real=printer.check: kept.append((moves, features)) or real(parts, copies, moves, features))
+    part = stl(tmp_path / "block.stl", mesh.box((0, 0, 0), (60, 30, 20)))
+    words = ["print", part, "--printer", "Prusa MK4S 0.4 nozzle", "--out", tmp_path / "out"]
+    assert answer(capsys, *words)[0] == 0
+    code, told = answer(capsys, *words, "--strong", 40, -1, -1, 61, 31, 21)
+    assert code == 0 and told["strong"] == {"infill_percent": 30, "elsewhere_percent": 15}
+    long = []
+    for moves, features in kept:
+        way = np.linalg.norm(np.diff(moves[:, :3], axis=0, prepend=moves[:1, :3]), axis=1)
+        fill = (moves[:, 7] == 10) & (moves[:, 8] == features.index("Sparse infill"))
+        wall = moves[(moves[:, 7] == 10) & (moves[:, 8] == features.index("Outer wall")), 0]
+        long.append(np.histogram(moves[fill, 0], np.linspace(wall.min(), wall.max(), 4), weights=way[fill])[0])
+    assert long[1][0] == pytest.approx(long[0][0], rel=0.1) and long[1][2] == pytest.approx(2 * long[0][2], rel=0.15)
+    assert answer(capsys, *words, "--strong", 100, 0, 0, 110, 10, 10)[0] == 1
+
+
 def test_a_part_is_set_up_the_way_it_will_be_printed(tmp_path, capsys):
     turned = stl(tmp_path / "part.stl", ISLAND[:, ::-1] * (1, 1, -1))  # upside down: its floor hangs over the rim
     words = ("setup", turned, "--printer", "Bambu Lab P1S 0.4 nozzle", "--out", tmp_path)
@@ -197,6 +264,20 @@ def test_a_part_is_set_up_the_way_it_will_be_printed(tmp_path, capsys):
     assert side["part_mm"] == [14, 50, 60] and side["touches_plate_mm2"] == pytest.approx(50 * 14)
     crowd = answer(capsys, *words, "--copies", 99)[1]
     assert not crowd["fits"] and "99 copies" in crowd["why_not"]
+
+
+def test_the_need_for_support_is_the_formula():
+    # A block needs its own volume whichever side it stands on: only its top is level and off the bed.
+    block = solid((0,), (40, 30, 0), (40, 30, 12), (12,))
+    assert setup.need(block)(np.array([[0, 0, 1.0], [1, 0, 0], [0, -1, 0]])) == pytest.approx(40 * 30 * 12, rel=1e-6)
+    ways = np.random.default_rng(1).normal(size=(50, 3))
+    ways /= np.linalg.norm(ways, axis=1)[:, None]
+    n, size = mesh.normals(BOWL)
+    plain = [(size * (BOWL.mean(1) @ up - (BOWL @ up).min()) * (n @ up) ** 2).sum() for up in ways]
+    assert setup.need(BOWL)(ways) == pytest.approx(plain, rel=1e-5)
+    # An egg has no face to stand on: the way up is free, and better than any other that is tried.
+    egg = solid((-10,), *[(10 * math.cos(t), 10 * math.sin(t) * 3) for t in np.linspace(-math.pi / 2, math.pi / 2, 24)[1:-1]], (30,))
+    assert setup.need(egg)(setup.best(egg)[2:]) <= setup.need(egg)(ways).min()
 
 
 def test_the_floor_is_the_bed_of_the_printer(tmp_path):

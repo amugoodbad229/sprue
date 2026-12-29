@@ -3,11 +3,11 @@ import math
 import re
 from pathlib import Path
 
+import dunnock
 import numpy as np
 from raygeo.formats.dxf import reader
 from raygeo.formats.svg import svg_string_to_geometries_by_color
 from raygeo.formats.svg.color import ColorAttr
-from raygeo.geo.algo.nest2d.placement import place_parts
 
 from . import mesh, shapes as sh
 from .mesh import Refused
@@ -122,56 +122,100 @@ def outlines(path):
     return out, lines, marks, None
 
 
-def _nest(loops, extra, copies, sheet, gap, edge):
-    """Where every copy goes: [offset]."""
-    low, high = np.concatenate(loops + extra).min(0), np.concatenate(loops + extra).max(0)
-    room = np.asarray(sheet, float) - 2 * edge
-    if (high - low > room + 1e-6).any():
-        raise Refused(f"The part is {high[0] - low[0]:.0f} x {high[1] - low[1]:.0f} mm and the sheet has room for {room[0]:.0f} x {room[1]:.0f} mm.")
-    if copies == 1:
-        return [edge - low]
-    outer = [loop for loop in loops if mesh.area(loop) > 0] or [np.array(sh.box(low, high))]
-    around = [[tuple(p) for p in np.asarray(loop) - low + gap / 2] for loop in sh.grow(sh.union(outer), gap / 2) if mesh.area(loop) > 0]
-    field = [(0, 0), (room[0] + gap, 0), tuple(room + gap), (0, room[1] + gap)]
-    told = place_parts([around] * copies, [[]] * copies, [field], [(0, 0)], [0] * copies, [False] * copies, [False] * copies)[0]
-    if len(told["placements"]) < copies:
-        raise Refused(f"Only {len(told['placements'])} of {copies} fit on this sheet.")
-    spots = [np.array(p["position"], float) for p in told["placements"]]
-    placed = [[np.asarray(loop) + s for loop in around] for s in spots]
-    for i, a in enumerate(placed):
-        if any(sum(map(mesh.area, sh.both(a, b))) > 0.5 for b in placed[:i]):
-            raise Refused("The parts could not be placed without touching. Cut fewer at once.")
-    return [s + edge - low for s in spots]
+def _split(loops, lines, marks):
+    """The separate pieces of a drawing, each as (outline and holes, open lines, engraving)."""
+    out = [([np.array(outer), *map(np.array, holes)], [], []) for outer, holes in sh.pieces(loops)]
+    for kind, paths in ((1, lines), (2, marks)):
+        for path in paths:
+            home = next((one for one in out if sh.within(path, sh.grow(one[0], 0.05)).all()), None)
+            if home is None:  # a line outside every outline belongs to all of them: the drawing stays as it is
+                return [(loops, lines, marks)]
+            home[kind].append(path)
+    return out
 
 
-def plan(path, material, thickness=None, *, watts=10.0, sheet=(300, 200), copies=1, kerf=None, feed=None, power=100.0, passes=1, engrave_feed=3000.0, engrave_power=25.0, gap=2.0, edge=3.0, scale=1000):
-    """The job as (rows by operation, design, facts). A row is x, y, 0, feed, power; feed 0 moves with the light off."""
+def _nest(parts, copies, sheet, gap, edge, drawn):
+    """Where every piece goes: for every sheet [(piece, turn, offset)]. The search is that of Dunnock (Fornlund, 2026)."""
+    room, shapes = np.asarray(sheet, float) - 2 * edge, []
+    ends = lambda paths: (np.concatenate(paths).min(0), np.concatenate(paths).max(0))
+    if copies == 1 and drawn:
+        low, high = ends([p for part in parts for kind in part for p in kind])
+        if (high - low <= room + 1e-6).all():
+            return [[(k, np.eye(2), edge - low) for k in range(len(parts))]]
+    for loops, lines, marks in parts:
+        outer = [loop for loop in loops if mesh.area(loop) > 0]
+        alone = len(outer) == 1 and all(sh.within(p, sh.grow(loops, 0.05)).all() for p in lines + marks)
+        shapes.append([sh._lean(outer[0], 0.05), *(sh._lean(loop, 0.05) for loop in loops if mesh.area(loop) < 0)] if alone else [np.array(sh.box(*ends(loops + lines + marks)))])
+    # The outlines were thinned by up to 0.05 mm on either side, which the distance makes up for.
+    told = dunnock.nest([dunnock.Part(str(k), outer.tolist(), copies, [h.tolist() for h in holes]) for k, (outer, *holes) in enumerate(shapes)],
+                        dunnock.Sheet(*map(float, sheet)), spacing_mm=gap + 0.1, edge_mm=edge).highest_utilisation
+    if told.unplaced:
+        wide, deep = np.ptp(shapes[int(next(iter(told.unplaced)))][0], axis=0)
+        raise Refused(f"The part is {wide:.0f} x {deep:.0f} mm and the sheet has room for {room[0]:.0f} x {room[1]:.0f} mm.")
+    out = []
+    for layout in told.sheets:
+        spots, placed = [], []
+        for p in layout.placements:
+            k, a = int(p.part_id), math.radians(p.rotation_deg)
+            turn = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+            by = np.array([p.x_mm, p.y_mm]) - (shapes[k][0] @ turn.T).min(0)
+            spots.append((k, turn, by))
+            placed.append(sh.grow([loop @ turn.T + by for loop in shapes[k]], gap / 2 - 0.05))
+        boxes = [ends([np.asarray(loop) for loop in loops]) for loops in placed]
+        for i, (low, high) in enumerate(boxes):  # looked at again, by other code than the search's own
+            for j in range(i):
+                if (low < boxes[j][1]).all() and (boxes[j][0] < high).all() and sum(map(mesh.area, sh.both(placed[i], placed[j]))) > 0.5:
+                    raise Refused("The parts could not be placed without touching. Cut fewer at once.")
+        out.append(spots)
+    return out
+
+
+def _inside_out(paths):
+    """What lies inside goes first: once the outside is cut, the part can move, and a part in the hole of another falls with the waste."""
+    closed = np.array([len(p) > 3 and np.hypot(*(p[0] - p[-1])) < 1e-6 for p in paths])
+    first, depth = np.array([p[0] for p in paths]), np.where(closed, 0, len(paths))
+    for k in np.flatnonzero(closed):
+        held = sh.within(first, [paths[k][:-1]])
+        held[k] = False
+        depth += held
+    return [path for d in sorted(set(depth.tolist()), reverse=True) for path in _near([p for p, own in zip(paths, depth) if own == d])]
+
+
+def plan(paths, material, thickness=None, *, watts=10.0, sheet=(300, 200), copies=1, kerf=None, feed=None, power=100.0, passes=1, engrave_feed=3000.0, engrave_power=25.0, gap=2.0, edge=3.0, scale=1000):
+    """The job as ([(rows by operation, design) for every sheet], facts). A row is x, y, 0, feed, power; feed 0 moves with the light off."""
     material = material.lower()
     if material in NEVER:
         raise Refused(f"Do not cut {material} with a laser: {NEVER[material]}.")
     if material not in MATERIALS:
         raise Refused(f"No cutting values for {material}. Known: {', '.join(MATERIALS)}.")
-    loops, lines, marks, thick = outlines(path)
-    thickness = thickness or thick
+    paths = [paths] if isinstance(paths, (str, Path)) else list(paths)
+    parts, thick = [], set()
+    for path in paths:
+        loops, lines, marks, own = outlines(path)
+        parts += _split(loops, lines, marks)
+        thick |= {round(own, 2)} if own else set()
+    if not thickness and len(thick) > 1:
+        raise Refused(f"These parts are {' and '.join(f'{t:g}' for t in sorted(thick))} mm thick. Cut each thickness by itself.")
+    thickness = thickness or next(iter(thick), None)
     if not thickness:
         raise Refused("How thick is the sheet? Give it in mm.")
     speed, wide = MATERIALS[material]
     kerf = wide if kerf is None else kerf
     feed = feed or round(min(RAPID, speed * watts / thickness))
-    spots = _nest(loops, lines + marks, copies, sheet, gap + kerf, edge)
-    design = [np.asarray(loop) + s for s in spots for loop in loops]
-    cut = [np.asarray(loop) for s in spots for loop in sh.grow([np.asarray(loop) + s for loop in loops], kerf / 2)]
-    if len(cut) < len(design):
-        raise Refused(f"A hole is smaller than the laser's cut of {kerf} mm.")
-    jobs = []
-    if marks:
-        jobs.append(("Engrave", _rows(_near([p + s for s in spots for p in marks]), engrave_feed, engrave_power / 100 * scale, 1)))
-    if cut or lines:
-        # What lies inside goes first: once the outside is cut, the part can move.
-        inner = [np.r_[c, c[:1]] for c in cut if mesh.area(c) < 0] + [p + s for s in spots for p in lines]
-        outer = [np.r_[c, c[:1]] for c in cut if mesh.area(c) > 0]
-        jobs.append(("Cut", _rows(_near(inner) + _near(outer), feed, power / 100 * scale, passes)))
-    return jobs, design, {"material": material, "thickness_mm": round(thickness, 2), "kerf_mm": kerf, "feed_mm_min": feed, "power_percent": power, "passes": passes, "watts": watts, "copies": copies, "sheet_mm": list(sheet)}
+    sheets = []
+    for spots in _nest(parts, copies, sheet, gap + kerf, edge, len(paths) == 1):
+        pieces = [[[np.asarray(p) @ turn.T + by for p in kind] for kind in parts[k]] for k, turn, by in spots]
+        design, lines, marks = ([p for piece in pieces for p in piece[kind]] for kind in range(3))
+        cut = [np.asarray(loop) for piece in pieces for loop in sh.grow(piece[0], kerf / 2)]
+        if len(cut) < len(design):
+            raise Refused(f"A hole is smaller than the laser's cut of {kerf} mm.")
+        jobs = []
+        if marks:
+            jobs.append(("Engrave", _rows(_near(marks), engrave_feed, engrave_power / 100 * scale, 1)))
+        if cut or lines:
+            jobs.append(("Cut", _rows(_inside_out([np.r_[c, c[:1]] for c in cut] + lines), feed, power / 100 * scale, passes)))
+        sheets.append((jobs, design))
+    return sheets, {"material": material, "thickness_mm": round(thickness, 2), "kerf_mm": kerf, "feed_mm_min": feed, "power_percent": power, "passes": passes, "watts": watts, "copies": copies, "sheet_mm": list(sheet)}
 
 
 def _near(paths):

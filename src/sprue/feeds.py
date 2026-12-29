@@ -48,16 +48,20 @@ def _bites(rows, height, cell, r, size):
     return out
 
 
-def even(size, jobs, most, bite):
+def even(size, jobs, most, bite, roof=None):
     """Changes the feeds of the flat tools in `jobs`; returns {title: what it did}.
 
-    size: of the block; most: the fastest the machine cuts, mm/min; bite: width the usual feed is for, as a share of the diameter."""
+    size: of the block; most: the fastest the machine cuts, mm/min; bite: width the usual feed is for, as a share of the diameter;
+    roof: gives the height of the block at points (x, y) when it is no longer whole."""
     told = {}
     flat = [job for job in jobs if job.tool["kind"] == "flat"]
     if not flat:
         return told
     cell = max(min(job.tool["diameter"] for job in flat) / 16, math.sqrt(size[0] * size[1] / 1_000_000))
     height = np.zeros(tuple(np.ceil(np.asarray(size[:2]) / cell).astype(int)[::-1]), np.float32)
+    if roof:
+        j, i = np.indices(height.shape)
+        height[:] = roof((i + 0.5) * cell, (j + 0.5) * cell)
     for job in flat:
         spec, rows = job.tool, np.asarray(job.rows, float)
         r, usual = spec["diameter"] / 2, float(spec["feed"])

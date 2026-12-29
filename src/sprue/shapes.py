@@ -92,6 +92,15 @@ def spaced(loop, step):
     return np.concatenate(out)
 
 
+def runs(path, keep):
+    """The pieces of a path that are kept, each with a point more at its ends."""
+    if keep.all():
+        return [path]
+    keep = keep | np.r_[keep[1:], False] | np.r_[False, keep[:-1]]
+    edge = np.flatnonzero(np.diff(np.r_[False, keep, False].astype(int)))
+    return [path[a:b] for a, b in zip(edge[::2], edge[1::2]) if b - a > 1]
+
+
 def track(path, width):
     """The outline of a line that is `width` wide."""
     return pg.offset_polyline(np.asarray(path, float).tolist(), width / 2, pg.JoinStyle.ROUND, pg.EndStyle.ROUND)

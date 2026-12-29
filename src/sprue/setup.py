@@ -112,30 +112,52 @@ def hanging(tris, steep):
     return (mesh.normals(tris)[0][:, 2] < -math.cos(math.radians(steep))) & (tris[..., 2].max(1) > 0.3)
 
 
-def best(tris, steep):
-    """The turn that needs the least support, and among equals the one that stands on the largest face.
+def need(tris):
+    """How much support a part asks for, as a function of the directions that look up (k, 3): formula 5 of de Castro and Sacht (2026).
 
-    Every flat face is tried as the foot, the idea of Schranz's Tweaker (2016), the usual baseline; its fitted weights are left out.
+    Every face counts with its area, its height over the lowest point and the square of how level it is. The sum over the faces is a
+    cubic form of the direction, so the faces are only gone through once.
     """
     n, size = mesh.normals(tris)
-    middle = tris.mean(1)
+    points = np.unique(np.round(tris.reshape(-1, 3), 4), axis=0)
+    level = np.einsum("f,fj,fk->jk", size, n, n, optimize=True)
+    tall = np.einsum("fi,fj,fk->ijk", tris.mean(1) * size[:, None], n, n, optimize=True)
+
+    def ask(ways):
+        low = np.concatenate([(points @ some.T).min(0) for some in np.array_split(ways, max(1, len(points) * len(ways) // 10 ** 7))])
+        return np.einsum("ijk,di,dj,dk->d", tall, ways, ways, ways, optimize=True) - low * np.einsum("jk,dj,dk->d", level, ways, ways, optimize=True)
+    return ask
+
+
+def best(tris):
+    """The turn that needs the least support: on a flat face when one is within a tenth of the least, the largest of those, and else free."""
+    n, size = mesh.normals(tris)
+    ask = need(tris)
+    k = np.arange(2000) + 0.5  # spread evenly over the ball
+    z, turn = 1 - k / 1000, np.pi * (1 + 5 ** 0.5) * k
+    free = np.stack([np.sqrt(1 - z * z) * np.cos(turn), np.sqrt(1 - z * z) * np.sin(turn), z], 1)
+    told = ask(free)
+    up, least, step = free[told.argmin()], told.min(), 0.05
+    while step > 0.002:  # and on from the best of them
+        side = np.linalg.svd(up[None])[2][1:]
+        a = np.arange(8) * np.pi / 4
+        near = up + step * (np.cos(a)[:, None] * side[0] + np.sin(a)[:, None] * side[1])
+        near /= np.linalg.norm(near, axis=1)[:, None]
+        told = ask(near)
+        if told.min() < least:
+            up, least = near[told.argmin()], told.min()
+        else:
+            step /= 2
     _, group = np.unique(np.round(n, 2), axis=0, return_inverse=True)
     group = group.ravel()
     order = np.argsort(-np.bincount(group, size), kind="stable")[:80]
     ways = np.stack([np.bincount(group, size * n[:, k]) for k in range(3)], 1)[order]
     ways = np.concatenate([[[0, 0, -1.0]], ways[np.linalg.norm(ways, axis=1) > 1e-9]])
     ways /= np.linalg.norm(ways, axis=1)[:, None]
-    step, tried = 0.05 * abs(mesh.volume(tris)), []
-    for way in ways:
-        flat, high = n @ way, (tris @ way).max() - middle @ way
-        foot = size[(flat > 0.9999) & (high < 0.05)].sum()
-        # shortcut: supports are counted down to the bed, also where the part itself is in between.
-        under = (size * flat * high)[(flat > math.cos(math.radians(steep))) & (high > 0.3)].sum()
-        tried.append((under, foot))
-    under, foot = np.array(tried).T
-    good = foot >= 0.05 * foot.max()
-    k = min(np.flatnonzero(good), key=lambda i: (round(under[i] / step), -round(foot[i], 1)))
-    return _down(ways[k])
+    foot = np.array([size[(n @ way > 0.9999) & ((tris @ way).max() - tris.mean(1) @ way < 0.05)].sum() for way in ways])
+    told = ask(-ways)
+    good = np.flatnonzero((told <= 1.1 * min(least, told.min())) & (foot > 1) & (foot >= 0.05 * foot.max()))
+    return _down(ways[max(good, key=lambda i: round(foot[i], 1))] if len(good) else -up)
 
 
 def touched(tris, point):
@@ -187,7 +209,7 @@ def show(tris, presets, copies, turn, then, face, film_path):
         whole = np.concatenate([part + [*(s - origin), 0] for s in spots])
         turn = _down(mesh.normals(whole)[0][touched(whole, np.array(face, float))]) @ turn
     elif then == "best":
-        turn = best(tris, steep)
+        turn = best(tris)
     elif then:
         turn = np.array(TURNS[then]) @ turn
     u, _, v = np.linalg.svd(turn)  # many small turns in a row stay a turn

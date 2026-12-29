@@ -50,7 +50,7 @@ def _solid(path):
 
 
 def cnc(a):
-    from . import check, gcode, mesh, mill, replay
+    from . import check, gcode, mesh, mill, replay, sides as ways
     tris = _solid(a.part)
     size = np.ptp(tris, axis=(0, 1))
     room = {"rpm": a.rpm, "feed": a.feed}
@@ -58,12 +58,28 @@ def cnc(a):
     if a.both_sides:
         turned = tris * (1, -1, -1)  # turned over about the x axis
         sides.append(("cam_back", turned, dict(above=a.base, below=0.0, only_top=True)))
-    files, films, about = {}, [], {"sides": []}
+    tools = dict(zip(("rough", "finish", "ball"), mill.sizes(tris, a.rough, a.finish, a.ball)))
+    if a.every_side:
+        turn, names, lost = ways.choose(tris, tools["rough"], tools["finish"])
+        if lost and not (a.rough or a.finish):  # larger tools stick out further
+            larger = dict(zip(tools, mill.sizes(tris, 6 if tools["rough"] < 6 else 10, None, a.ball)))
+            found = ways.choose(tris, larger["rough"], larger["finish"])
+            if found[2] < lost:
+                tools, (turn, names, lost) = larger, found
+        tris = tris @ turn.T
+        sides = [("cam" if k == 0 else f"cam_{name}", tris, name) for k, name in enumerate(names)]
+        left, slab = ways.stock(tris, tools["rough"] + 2, a.base)
+    files, films, done, about = {}, [], [], {"sides": []}
     for name, part, more in sides:
-        block, jobs, notes = mill.plan(part, a.material, room, rough=a.rough, finish=a.finish, ball=a.ball, scallop=a.scallop, **more)
+        if a.every_side:
+            side, more = more, ways.setup(more, left, slab)
+            part = part @ ways.UP[side].T
+        block, jobs, notes = mill.plan(part, a.material, room, **tools, scallop=a.scallop, **more)
+        if not jobs:  # what is left here is too thin for a tool or out of its reach
+            continue
         texts = gcode.mill(jobs, a.controller, name)
         off = gcode.prove(texts, jobs)
-        told, *_ = check.run(block, jobs)
+        told, states, _, _, cell = check.run(block, jobs)
         if told["cut_into_part_mm"] > a.tolerance:
             raise Refused(f"The tool would cut {told['cut_into_part_mm']} mm into the part. Use a smaller tool, or allow more with --tolerance.")
         if told["rapid_into_material"]:
@@ -71,31 +87,42 @@ def cnc(a):
         if a.room and (block.size[:2] > np.asarray(a.room[:2]) + 1e-6).any():
             raise Refused(f"The block is {block.size[0]:.0f} x {block.size[1]:.0f} mm and the machine moves {a.room[0]:g} x {a.room[1]:g} mm.")
         film = a.out / f"{name}.glb"
-        replay.mill(film, "CNC" if name == "cam" else "CNC, other side", block, jobs, a.material, under=None if name == "cam" else (block.tris, a.base))
+        if a.every_side:
+            left.cuts.append((ways.UP[side], block.move, states[-1], cell))
+            done.append((ways.UP[side], block.move, jobs))
+            for key in ("left_on_part_mm", "left_on_part_share", "left_on_part_mm3"):  # one side alone does not finish the part
+                told.pop(key)
+        replay.mill(film, "CNC" if name == "cam" else "CNC, other side" if a.both_sides else f"CNC, {side}", block, jobs, a.material, under=(block.tris, a.base) if name in ("cam_back", "cam_underside") else None)
         files |= texts
         films.append(str(film))
         about["sides"].append({
-            "block_mm": [round(float(v), 2) for v in block.size], "zero": "front left corner of the block, on its top", "difference_from_plan_mm": round(off, 4), **told,
-            "operations": [{"name": j.title, "tool": j.tool["name"], "rpm": j.tool["rpm"], "feed_mm_min": j.tool["feed"], "minutes": round(s / 60, 1)} for j, s in zip(jobs, told["seconds"])], "feed_by_force": notes})
-        about["sides"][-1].pop("seconds")
-    unseen = check.hidden(tris, a.both_sides)
+            **({"up": side} if a.every_side else {}), "block_mm": [round(float(v), 2) for v in block.size], "zero": "front left corner of the block, on its top", "difference_from_plan_mm": round(off, 4), **told,
+            "operations": [{"name": j.title, "tool": j.tool["name"], "rpm": j.tool["rpm"], "feed_mm_min": j.tool["feed"], "minutes": round(s / 60, 1), "stick_out_mm": out} for j, s, out in zip(jobs, told["seconds"], told["stick_out"])], "feed_by_force": notes})
+        del about["sides"][-1]["seconds"], about["sides"][-1]["stick_out"]
+    if a.every_side:
+        about["surface_finished_percent"] = round(100 * ways.finished(tris, done), 1)
+    unseen = lost if a.every_side else check.hidden(tris, a.both_sides)
     if unseen > max(1.0, 1e-3 * abs(mesh.volume(tris))):
-        about["warnings"] = [f"{unseen:.0f} mm3 of recesses lie under the part itself, where a tool from {'either side' if a.both_sides else 'above'} cannot reach. They stay filled with material."
-                             + ("" if a.both_sides else " --both-sides may reach them.")]
+        about["warnings"] = [f"About {unseen:.0f} mm3 stay filled with material: no straight tool in its holder reaches them from any side." if a.every_side else
+                             f"{unseen:.0f} mm3 of recesses lie under the part itself, where a tool from {'either side' if a.both_sides else 'above'} cannot reach. They stay filled with material. --every-side may reach them."]
     about["cannot_reach_mm3"] = round(unseen, 1)
     about |= {"machine": "cnc", "part_mm": [round(float(v), 2) for v in size], "material": a.material, "controller": a.controller, "minutes": round(sum(o["minutes"] for s in about["sides"] for o in s["operations"]), 1), "replay": films}
-    if not a.both_sides:
+    if a.every_side:
+        about["clamping"] = f"The first side is held by the block. After that the part stands on {a.base:g} mm of material: hold it by that for every side but the last, and by the part itself for the underside. Whether the clamp is strong enough is not checked."
+    elif not a.both_sides:
         about["left_to_do"] = f"The part stands on {a.base:g} mm of material that holds it. Saw it off, or run again with --both-sides to mill it away."
     return _release(a.out, "cam", files, about)
 
 
 def print_(a):
-    from . import printer, replay, waves
-    parts = [_solid(p) for p in a.part]
+    from . import mesh, printer, replay, setup, waves
+    parts, turns = [_solid(p) for p in a.part], [np.eye(3)] * len(a.part)
+    if a.orient:
+        turns = [setup.best(tris) for tris in parts]
+        parts = [tris @ turn.T for tris, turn in zip(parts, turns)]
     presets = printer.choose(a.printer, a.material, a.quality, a.plate)
     for tris in parts:
-        if not a.orient:
-            printer.fits(tris, presets["machine"])
+        printer.fits(tris, presets["machine"])
     changes = dict(c.split("=", 1) for c in a.set or [])
     if a.smooth_top:
         changes = {"zaa_enabled": 1, **changes}
@@ -103,19 +130,29 @@ def print_(a):
         if a.supports == "on":
             raise Refused("--waves prints overhangs without support. Leave --supports out.")
         a.supports, changes = "off", {**changes, **waves.ENGINE}
-    about = {}
-    draft = a.out / "print.gcode.part"
+    about, zone = {}, None
+    if a.strong:
+        if len(parts) > 1:
+            raise Refused("--strong is for one part at a time: its corners are places in that part.")
+        zone = printer.strong(parts[0], np.array(a.strong).reshape(-1, 2, 3), turns[0], {**presets["process"], **changes})
+        about["strong"] = {"infill_percent": zone[1], "elsewhere_percent": zone[2]}
+    draft, files = a.out / "print.gcode.part", a.part
+    if a.orient:
+        files = [a.out / f"print_turned_{k + 1}.stl" for k in range(len(parts))]
+        for file, tris in zip(files, parts):
+            mesh.write(file, tris)
     try:
-        answer, told, moves = printer.slice(a.part, draft, presets, a.copies, a.orient, {"auto": None, "on": True, "off": False}[a.supports], changes)
+        answer, told, moves = printer.slice(files, draft, presets, a.copies, {"auto": None, "on": True, "off": False}[a.supports], changes, zone and zone[:2])
         text = draft.read_bytes()
         if a.waves:
             text, about["waves"], moves = printer.wave(text.decode(), presets, answer, told, moves)
             text = text.encode()
         whole = np.concatenate(parts)
-        found = printer.check(parts, a.copies, moves, answer["features"], oriented=a.orient)
+        found = printer.check(parts, a.copies, moves, answer["features"])
         replay.printed(a.out / "print.glb", "3D print", moves, answer["features"], presets["machine"])
     finally:
-        draft.unlink(missing_ok=True)
+        for file in (draft, *(files if a.orient else ())):
+            file.unlink(missing_ok=True)
     about |= {
         "machine": "printer", "engine": answer["engine"], "printer": presets["machine"]["name"], "process": presets["process"]["name"], "filament": presets["filament"]["name"], "plate": presets["process"]["curr_bed_type"],
         "part_mm": [round(float(v), 2) for v in np.ptp(whole, axis=(0, 1))], "copies": a.copies, "supports": a.supports, **found, "warnings": answer["warnings"], "statistics": {"units": told["units"], **told["summary"]}, "before": f"The bed temperature is for a {presets['process']['curr_bed_type']}. If another plate is in the printer, name it with --plate.", "replay": [str(a.out / "print.glb")],
@@ -134,20 +171,25 @@ def setup_(a):
 
 
 def laser_(a):
-    from . import gcode, laser, replay
-    jobs, design, facts = laser.plan(a.part, a.material, a.thickness, watts=a.watts, sheet=a.sheet, copies=a.copies, kerf=a.kerf, feed=a.feed, power=a.power, passes=a.passes)
-    text = gcode.laser(jobs, "laser")
-    rows, off = gcode.prove_laser(text, jobs)
-    told = laser.check(rows, design, facts)
-    if told["outside_sheet"]:
-        raise Refused("The laser would leave the sheet.")
-    if told["shape_error_mm"] > 0.05:
-        raise Refused(f"The cut shape is {told['shape_error_mm']} mm away from the drawing.")
-    replay.laser(a.out / "laser.glb", "Laser cut", jobs, facts)
-    minutes = round(told.pop("seconds") / 60, 1)
-    about = {"machine": "laser", **facts, "zero": "front left corner of the sheet", "difference_from_plan_mm": round(off, 4), **told, "minutes": minutes, "replay": [str(a.out / "laser.glb")],
+    from . import gcode, laser, mesh, replay
+    sheets, facts = laser.plan(a.part, a.material, a.thickness, watts=a.watts, sheet=a.sheet, copies=a.copies, kerf=a.kerf, feed=a.feed, power=a.power, passes=a.passes)
+    files, films, seen = {}, [], []
+    for k, (jobs, design) in enumerate(sheets):
+        name = "laser" if k == 0 else f"laser_{k + 1}"
+        text = files[f"{name}.nc"] = gcode.laser(jobs, name)
+        rows, off = gcode.prove_laser(text, jobs)
+        told = laser.check(rows, design, facts)
+        if told["outside_sheet"]:
+            raise Refused("The laser would leave the sheet.")
+        if told["shape_error_mm"] > 0.05:
+            raise Refused(f"The cut shape is {told['shape_error_mm']} mm away from the drawing.")
+        films.append(str(a.out / f"{name}.glb"))
+        replay.laser(films[-1], "Laser cut" if len(sheets) == 1 else f"Laser cut, sheet {k + 1}", jobs, facts)
+        minutes = round(told.pop("seconds") / 60, 1)
+        seen.append({"difference_from_plan_mm": round(off, 4), **told, "minutes": minutes, "sheet_used_percent": round(100 * sum(map(mesh.area, design)) / (a.sheet[0] * a.sheet[1]), 1)})
+    about = {"machine": "laser", **facts, "zero": "front left corner of the sheet", "minutes": round(sum(s["minutes"] for s in seen), 1), "sheets": seen, "replay": films,
              "before": "Speed and power are starting values. Cut a small square first, with the lid closed, the air on and somebody beside the machine."}
-    return _release(a.out, "laser", {"laser.nc": text}, about)
+    return _release(a.out, "laser", files, about)
 
 
 def printers(a):
@@ -192,6 +234,7 @@ def main(words=None):
     p.add_argument("--smooth-top", action="store_true", help="follow gently curved tops with the nozzle instead of leaving steps")
     p.add_argument("--copies", type=int, default=1)
     p.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
+    p.add_argument("--strong", type=float, nargs=6, action="append", metavar=("X", "Y", "Z", "X2", "Y2", "Z2"), help="a box in the part, by two corners in the mm of its file, that gets twice the infill: put it where a stress analysis shows the highest stress")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="any OrcaSlicer process setting, such as sparse_infill_density=30%%")
     p.set_defaults(run=print_)
 
@@ -222,16 +265,18 @@ def main(words=None):
     p.add_argument("--ball", type=float, help="diameter of the ball tool for curved faces, mm")
     p.add_argument("--scallop", type=float, default=0.01, help="height of the ridges left on curved faces, mm")
     p.add_argument("--base", type=float, default=6, help="material under the part that holds it, mm")
-    p.add_argument("--both-sides", action="store_true", help="also mill the underside after turning the block over")
+    act = p.add_mutually_exclusive_group()
+    act.add_argument("--both-sides", action="store_true", help="also mill the underside after turning the block over")
+    act.add_argument("--every-side", action="store_true", help="mill from every side the part needs, chosen by what a tool in its holder can reach")
     p.add_argument("--tolerance", type=float, default=0.05, help="how far the tool may cut into the part, mm")
     p.set_defaults(run=cnc)
 
     p = kinds.add_parser("laser", help="flat STL, SVG or DXF to G-code for a laser cutter")
-    p.add_argument("part", type=Path)
+    p.add_argument("part", nargs="+", type=Path, help="several different parts share the sheets")
     p.add_argument("--material", required=True)
     p.add_argument("--thickness", type=float)
     p.add_argument("--sheet", type=float, nargs=2, default=(300, 200), metavar=("X", "Y"))
-    p.add_argument("--copies", type=int, default=1)
+    p.add_argument("--copies", type=int, default=1, help="of every part; what does not fit goes on a further sheet")
     p.add_argument("--watts", type=float, default=10, help="light the laser gives, not what it draws")
     p.add_argument("--kerf", type=float, help="width of the cut, mm")
     p.add_argument("--feed", type=float, help="cutting speed, mm/min")

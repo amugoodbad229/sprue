@@ -23,6 +23,9 @@ MATERIALS = {
 }
 SAFE = 5.0  # above the block for every long move, mm
 BITE = 0.3  # of the diameter, when clearing
+HOLDER = 17.0  # radius of a common collet nut (ER20), mm
+REACH = 5.0  # how far a mill sticks out of it, times its diameter
+DRILL = 10.0  # the same for a drill
 
 
 def tool(kind, diameter, material, machine, flutes=2):
@@ -39,17 +42,21 @@ def tool(kind, diameter, material, machine, flutes=2):
 class Block:
     """The part in its block, and what a tool from above has to stay out of at every depth."""
 
-    def __init__(self, tris, side, above, below):
+    def __init__(self, tris, side=0.0, above=0.0, below=0.0, box=None, slab=None, short=False):
+        """box: the corners of the block when it is there already; slab: what holds the part and is no part of it, to stay out of too;
+        short: the tools stick out REACH times their diameter, and their holder stays off the part."""
         low, high = tris.min((0, 1)), tris.max((0, 1))
-        self.move = np.array([side - low[0], side - low[1], -above - high[2]])
-        self.tris = tris + self.move
+        first, last = box or (low - (side, side, below), high + (side, side, above))
+        self.move = np.array([-first[0], -first[1], -last[2]])
+        self.tris = (tris if slab is None else np.concatenate([tris, slab])) + self.move
         self.low, self.high = low + self.move, high + self.move
-        self.size = np.array([high[0] - low[0] + 2 * side, high[1] - low[1] + 2 * side, high[2] - low[2] + above + below])
+        self.size = np.asarray(last - first, float)
+        self.short, self.view = short, None  # view: what other sides left of the block, see sides.py
         self.outline = [sh.box((0, 0), self.size)]
         self.normals = mesh.normals(self.tris)[0]
         self.lowest = self.tris[..., 2].min(1)
         self.kept, self.dark = {}, {}
-        self.filled = []  # holes left to the drill
+        self.filled = []  # holes left to the drill, with the height of their top
 
     def shadow(self, z):
         """Everything of the part above z, seen from above. A level face at z itself is not in the way of a tool standing on it."""
@@ -60,12 +67,25 @@ class Block:
             if higher is not None:
                 over &= self.lowest <= higher + 1e-3
             self.dark[z] = sh.union([*self.dark.get(higher, []), *mesh.section(self.tris, z + 1e-3), *self.tris[over][..., :2]])
-        return sh.union([*self.dark[z], *self.filled]) if self.filled else self.dark[z]
+        filled = [disc for disc, high in self.filled if z < high - 1e-3]  # nothing is left standing above a hole
+        return sh.union([*self.dark[z], *filled]) if filled else self.dark[z]
 
     def room(self, z, radius, leave=0.0):
         """Where the middle of a tool may be at z, as [(outline, holes)]."""
         reach = radius + 2
-        return sh.pieces(sh.minus([sh.box((-reach, -reach), self.size[:2] + reach)], sh.grow(self.shadow(z), radius + leave)))
+        taken = sh.grow(self.shadow(z), radius + leave)
+        if held := self.held(z, radius, leave):
+            taken = sh.union([*taken, *held])
+        return sh.pieces(sh.minus([sh.box((-reach, -reach), self.size[:2] + reach)], taken))
+
+    def held(self, z, radius, leave=0.0):
+        """Where the holder of a tool at z would touch the part."""
+        tall = self.short and self.shadow(z + REACH * 2 * radius)
+        return sh.grow(tall, HOLDER + leave + 0.5) if tall else []
+
+    def needed(self, path, z, up, r):
+        """The pieces of a flat path where a tool meets something that has to go: all of it in a whole block."""
+        return [path] if self.view is None else self.view.needed(path, self.shadow(z), z, up, r)
 
 
 def holes(block, widest):
@@ -90,22 +110,33 @@ def holes(block, widest):
     return [h for h in found if not sh.inside(h[:2], block.shadow(h[3] + 1e-3))]
 
 
-def clear(block, z, spec, leave=0.0):
+def drills(block, finish):
+    """The holes a drill makes, the upper ones first."""
+    wide = 1.6 * finish + 0.01
+    found = sorted((h for h in holes(block, max(10.0, wide)) if h[2] < wide), key=lambda h: -h[3])
+    return [h for h in found if not (block.short and sh.both([_disc(h[0], h[1], HOLDER)], block.shadow(h[4] + DRILL * h[2])))]
+
+
+def clear(block, z, spec, leave=0.0, up=0.0):
     """Paths that empty every reachable area at z: [(entry, path)], entry None for a start outside the material."""
     r, over = spec["diameter"] / 2, BITE * spec["diameter"]
     rooms = block.room(z, r, leave)
+    if block.view:
+        return [(None if k else entry, piece) for entry, path in _clear(block, rooms, r, over, block.view.outline(z, up)) for k, piece in enumerate(block.needed(path, z, up, r))]
     key = (r, repr([[np.round(loop, 2).tolist() for loop in (outer, *islands)] for outer, islands in rooms]))
     if key not in block.kept:  # straight walls give the same outline at every depth
-        block.kept[key] = _clear(block, rooms, r, over)
+        block.kept[key] = _clear(block, rooms, r, over, block.outline)
     return block.kept[key]
 
 
-def _clear(block, rooms, r, over):
+def _clear(block, rooms, r, over, outline):
     out = []
-    outside = sh.minus([sh.box((-r - 2, -r - 2), block.size[:2] + r + 2)], sh.grow(block.outline, r))
+    outside = sh.minus([sh.box((-r - 2, -r - 2), block.size[:2] + r + 2)], sh.grow(outline, r))
     for outer, islands in rooms:
         room = [outer, *islands]
         done = sh.both(outside, room)
+        if sum(map(mesh.area, done)) < 0.1 * r * r:  # specks of the grid are no way in
+            done = []
         entry = None
         if not done:
             if mesh.area(outer) < 0.05:
@@ -268,9 +299,20 @@ def curved(block, spec, floor, height, pitch=0.1):
         line = np.c_[x, np.full(len(x), y)][:: 1 if i % 2 == 0 else -1]
         edges = np.flatnonzero(np.diff(np.r_[False, sh.within(line, area), False].astype(int)))
         runs += [line[a:b] for a, b in zip(edges[::2], edges[1::2]) if b - a > 1]
+    surf, cut = surface(block.tris), cutter(spec)
+    if runs and (block.short or block.view):  # only where the holder has room and something is left to cut
+        whole = np.concatenate(runs)
+        z = drop(surf, cut, whole, floor)[0]
+        keep = np.ones(len(whole), bool)
+        if block.short:
+            grip = ocl.CylCutter(2 * HOLDER + 1, 500.0)
+            keep &= z + REACH * spec["diameter"] > drop(surf, grip, whole, floor)[0]
+        if block.view:
+            keep &= block.view.touched(np.c_[whole, z], r)
+        ends = np.cumsum(list(map(len, runs)))[:-1]
+        runs = [piece for run, good in zip(runs, np.split(keep, ends)) for piece in sh.runs(run, good)]
     if not runs:
         return []
-    surf, cut = surface(block.tris), cutter(spec)
     parts, own, link = [runs[0]], [0], [False]  # link: the way over to the next run, when that is near
     for run in runs[1:]:
         gap = np.linalg.norm(run[0] - parts[-1][-1])
@@ -307,18 +349,27 @@ def curved(block, spec, floor, height, pitch=0.1):
     return np.split(path, np.flatnonzero(np.diff(own)) + 1)
 
 
-def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, below=6.0, rough=None, finish=None, ball=None, leave=0.3, scallop=0.01, only_top=False):
-    """Everything one clamping needs: (block, [Program], [what the feeds were changed to])."""
+def sizes(tris, rough=None, finish=None, ball=None):
+    """Diameters of the clearing, the finishing and the ball tool."""
+    narrow = min(np.ptp(tris, axis=(0, 1))[:2])
+    rough = rough or (3 if narrow < 25 else 6 if narrow < 150 else 10)
+    finish = finish or max(1.0, round(rough * 2 / 3))
+    return rough, finish, ball or finish
+
+
+def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, below=6.0, rough=None, finish=None, ball=None, leave=0.3, scallop=0.01, only_top=False,
+         short=False, box=None, slab=None, view=None):
+    """Everything one clamping needs: (block, [Program], [what the feeds were changed to]).
+
+    short, box, slab: see Block. view: takes the block and returns what is left of it."""
     machine = {"rpm": 12000, "feed": 1500, "size": None, **(machine or {})}
     if material not in MATERIALS:
         raise Refused(f"No cutting values for {material}. Known: {', '.join(MATERIALS)}.")
-    size = np.ptp(tris, axis=(0, 1))
-    narrow = min(size[:2])
-    rough = rough or (3 if narrow < 25 else 6 if narrow < 150 else 10)
-    finish = finish or max(1.0, round(rough * 2 / 3))
-    ball = ball or finish
-    side = rough + 2 if side is None else side
-    block = Block(tris, side, above, below)
+    rough, finish, ball = sizes(tris, rough, finish, ball)
+    block = Block(tris, rough + 2 if side is None else side, above, below, box, slab, short)
+    if view:
+        block.view = view(block)
+        below = block.low[2] + block.size[2]
     big, small, dome = tool("flat", rough, material, machine), tool("flat", finish, material, machine), tool("ball", ball, material, machine)
     notes, out = [], []
     floors = [z for z, _ in mesh.flats(block.tris)]
@@ -326,48 +377,58 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
     if only_top:  # the second side: no deeper than its lowest floor, because the walls are done and the vice holds them
         faces = (block.normals[:, 2] > 0.02) & (block.lowest > bottom + 1e-3)
         bottom = float(block.lowest[faces].min())
-    drilled = [h for h in holes(block, max(10.0, 1.6 * finish)) if h[2] < 1.6 * finish + 0.01] if not only_top else []
-    block.filled = [_disc(h[0], h[1], h[2] / 2 - 0.1).tolist() for h in drilled]  # thinner than the drill, which then takes it all
+    drilled = drills(block, finish) if not only_top else []
+    if view:  # some were drilled from another side
+        drilled = [h for h in drilled if block.view.there(np.c_[np.full((9, 2), h[:2]), np.linspace(h[4], h[3], 11)[1:-1]]).any()]
+    block.filled = [(_disc(h[0], h[1], h[2] / 2 - 0.1).tolist(), h[3]) for h in drilled]  # thinner than the drill, which then takes it all
 
     # 1. the bulk
     job, top = Program("Clear the bulk", big), 0.0
     for z in _levels(0.0, [f + leave for f in floors], bottom, big["down"]):
-        _join(job, clear(block, z, big, leave), z, top, rough / 2, [loop for outer, islands in block.room(z, rough / 2, leave) for loop in (outer, *islands)])
+        _join(job, clear(block, z, big, leave, top - z), z, top, rough / 2, [loop for outer, islands in block.room(z, rough / 2, leave) for loop in (outer, *islands)])
         top = z
     out.append(job)
+    # Where the holder of the small tool would touch the part, the large one, which sticks out further, finishes instead.
+    ways = [(small, "Finish the walls", "Finish the floors")] + [(big, "Finish the deep walls", "Finish the deep floors")] * (short and rough > finish)
+
+    def pieces(loop, spec, z, up):
+        path = [sh.spaced(loop, 1 if short else 5)]
+        if spec is big:
+            zone = block.held(z, finish / 2)
+            path = [piece for one in path for piece in sh.runs(one, sh.within(one, zone))] if zone else []
+        return [(None, piece) for one in path for piece in block.needed(one, z, up, spec["diameter"] / 2)]
     # 2. upright walls, exactly, step by step: this also empties slots that were too narrow for the large tool
-    job = Program("Finish the walls", small)
     steep = (abs(block.normals[:, 2]) < 0.02) & (np.ptp(block.tris[..., 2], axis=1) > 0.05)
-    if steep.any():
-        walls = block.tris[steep][..., 2]
-        for z in _levels(float(min(walls.max(), 0)), floors, bottom, max(small["down"], 0.5 * finish)):
-            touched = (walls.min(1) < z + small["down"]) & (walls.max(1) > z + 1e-3)
-            if not touched.any():
+    walls, step = block.tris[steep][..., 2], max(small["down"], 0.5 * finish)
+    for spec, title, _ in ways:
+        job, r = Program(title, spec), spec["diameter"] / 2
+        for z in _levels(float(min(walls.max(), 0)), floors, bottom, step) if steep.any() else []:
+            if not ((walls.min(1) < z + small["down"]) & (walls.max(1) > z + 1e-3)).any():
                 continue
-            for outer, islands in block.room(z, finish / 2):
+            for outer, islands in block.room(z, r):
                 for loop in (outer, *islands):
-                    if _edge(loop, block, finish / 2):
-                        continue
-                    _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2, [outer, *islands])
-    out.append(job)
+                    if not _edge(loop, block, r):
+                        _join(job, pieces(loop, spec, z, small["down"]), z, z + small["down"], r, [outer, *islands])
+        out.append(job)
     # 3. level floors, exactly
-    job = Program("Finish the floors", small)
-    for z, _ in mesh.flats(block.tris):
-        if z < bottom - 1e-6:
-            continue
-        n = block.normals[:, 2] > 0.99999
-        flat = sh.union(block.tris[n & (abs(block.tris[:, 0, 2] - z) < 2e-3)][..., :2])
-        flat = sh.minus(flat, block.shadow(z + 0.01)) if flat else []
-        if not flat:
-            continue
-        near = sh.grow(flat, finish / 2 + 0.3)
-        for outer, islands in block.room(z, finish / 2):
-            room = sh.both([outer, *islands], near)
-            while room:
-                for loop in room:
-                    _join(job, [(None, sh.spaced(loop, 5))], z, z + leave + 0.2, finish / 2, [outer, *islands])
-                room = sh.grow(room, -0.45 * finish)
-    out.append(job)
+    for spec, _, title in ways:
+        job, wide = Program(title, spec), spec["diameter"]
+        for z, _ in mesh.flats(block.tris):
+            if z < bottom - 1e-6:
+                continue
+            n = block.normals[:, 2] > 0.99999
+            flat = sh.union(block.tris[n & (abs(block.tris[:, 0, 2] - z) < 2e-3)][..., :2])
+            flat = sh.minus(flat, block.shadow(z + 0.01)) if flat else []
+            if not flat:
+                continue
+            near = sh.grow(flat, wide / 2 + 0.3)
+            for outer, islands in block.room(z, wide / 2):
+                room = sh.both([outer, *islands], near)
+                while room:
+                    for loop in room:
+                        _join(job, pieces(loop, spec, z, leave + 0.2), z, z + leave + 0.2, wide / 2, [outer, *islands])
+                    room = sh.grow(room, -0.45 * wide)
+        out.append(job)
     # 4. holes, before the ball could fall into them
     for wide in sorted({h[2] for h in drilled}):
         spec = tool("drill", wide, material, machine)
@@ -397,16 +458,17 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
             x, y, *_ = job.at()
             job.go(x, y, SAFE)
     out = [job for job in out if job.rows]
-    _soften(out)
-    for title, told in feeds.even(block.size, out, machine["feed"], BITE).items():
+    roof = view and block.view.roof
+    _soften(out, roof)
+    for title, told in feeds.even(block.size, out, machine["feed"], BITE, roof).items():
         notes.append({"operation": title, **told})
     return block, out, notes
 
 
-def _soften(jobs):
+def _soften(jobs, roof=None):
     """Slows the rapid moves down that would meet material: they stop above it and plunge at a cutting feed."""
     from .check import crashes
-    for job, hits in zip(jobs, crashes(jobs)):
+    for job, hits in zip(jobs, crashes(jobs, roof)):
         for k, deep in reversed(hits):
             x, y, z, _ = job.rows[k]
             job.rows[k:k + 1] = [(x, y, min(z + deep + 0.5, SAFE), 0.0), (x, y, z, float(job.tool["plunge"]))]

@@ -9,7 +9,7 @@ from .stock import Stock
 
 # sRGB, as linear numbers further down.
 PATHS = {
-    "Clear the bulk": "#f59e0b", "Finish the floors": "#38bdf8", "Finish the walls": "#2dd4bf", "Finish the curved faces": "#a78bfa", "Drill": "#f472b6",
+    "Clear the bulk": "#f59e0b", "Finish the floors": "#38bdf8", "Finish the walls": "#2dd4bf", "Finish the deep floors": "#0ea5e9", "Finish the deep walls": "#14b8a6", "Finish the curved faces": "#a78bfa", "Drill": "#f472b6",
     "Outer wall": "#f97316", "Inner wall": "#fbbf24", "Overhang wall": "#3b82f6", "Sparse infill": "#ef4444", "Internal solid infill": "#a855f7",
     "Top surface": "#22c55e", "Bottom surface": "#16a34a", "Bridge": "#60a5fa", "Wave overhang": "#22d3ee", "Internal Bridge": "#60a5fa", "Gap infill": "#e5e7eb", "Support": "#4ade80",
     "Support interface": "#15803d", "Support transition": "#15803d", "Skirt": "#94a3b8", "Brim": "#94a3b8", "Ironing": "#fda4af", "Custom": "#64748b",
@@ -64,6 +64,8 @@ def mill(path, title, block, jobs, material, frames=24, under=None):
     if under:
         film.part("Part", sc.solid(under[0]), skin)
     stuff = Stock(size, max(0.3, math.sqrt(block.size[0] * block.size[1] / 32_000)))
+    if block.view:
+        stuff.height[:] = block.view.top(stuff.x[None].clip(0.01, size[0] - 0.01), stuff.y[:, None].clip(0.01, size[1] - 0.01)).reshape(stuff.height.shape)
     shots = [(0.0, stuff.mesh())]
     for r, clock, job in zip(rows, clocks, jobs):
         n = max(1, round(frames * (clock[-1] - clock[0]) / length))
