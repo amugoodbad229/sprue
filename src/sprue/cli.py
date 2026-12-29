@@ -88,12 +88,12 @@ def cnc(a):
         if a.room and (block.size[:2] > np.asarray(a.room[:2]) + 1e-6).any():
             raise Refused(f"The block is {block.size[0]:.0f} x {block.size[1]:.0f} mm and the machine moves {a.room[0]:g} x {a.room[1]:g} mm.")
         film = a.out / f"{name}.glb"
+        replay.mill(film, "CNC" if name == "cam" else f"CNC, {name[4:]}", block, jobs, a.material, under=(block.tris, a.base) if name == "cam_underside" else None)
         if a.every_side:
             left.cuts.append((ways.UP[side], block.move, states[-1], cell))
             done.append((ways.UP[side], block.move, jobs))
             for key in ("left_on_part_mm", "left_on_part_share", "left_on_part_mm3"):  # one side alone does not finish the part
                 told.pop(key)
-        replay.mill(film, "CNC" if name == "cam" else f"CNC, {name[4:]}", block, jobs, a.material, under=(block.tris, a.base) if name == "cam_underside" else None)
         files |= texts
         films.append(str(film))
         about["sides"].append({

@@ -389,7 +389,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
         top = z
     out.append(job)
     # Where the holder of the small tool would touch the part, the large one, which sticks out further, finishes instead.
-    ways = [(small, "Finish the walls", "Finish the floors")] + [(big, "Finish the deep walls", "Finish the deep floors")] * (short and rough > finish)
+    ways = [(big, "Finish the deep walls", "Finish the deep floors")] * (short and rough > finish) + [(small, "Finish the walls", "Finish the floors")]
 
     def pieces(loop, spec, z, up):
         path = [sh.spaced(loop, 1 if short else 5)]
@@ -397,11 +397,11 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
             zone = block.held(z, finish / 2)
             path = [piece for one in path for piece in sh.runs(one, sh.within(one, zone))] if zone else []
         return [(None, piece) for one in path for piece in block.needed(one, z, up, spec["diameter"] / 2)]
-    # 2. upright walls, exactly, step by step: this also empties slots that were too narrow for the large tool
     steep = (abs(block.normals[:, 2]) < 0.02) & (np.ptp(block.tris[..., 2], axis=1) > 0.05)
     walls, step = block.tris[steep][..., 2], max(small["down"], 0.5 * finish)
-    for spec, title, _ in ways:
-        job, r = Program(title, spec), spec["diameter"] / 2
+    for spec, upright, level in ways:
+        # 2. upright walls, exactly, step by step: this also empties slots that were too narrow for the large tool
+        job, r = Program(upright, spec), spec["diameter"] / 2
         for z in _levels(float(min(walls.max(), 0)), floors, bottom, step) if steep.any() else []:
             if not ((walls.min(1) < z + small["down"]) & (walls.max(1) > z + 1e-3)).any():
                 continue
@@ -410,9 +410,8 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
                     if not _edge(loop, block, r):
                         _join(job, pieces(loop, spec, z, small["down"]), z, z + small["down"], r, [outer, *islands])
         out.append(job)
-    # 3. level floors, exactly
-    for spec, _, title in ways:
-        job, wide = Program(title, spec), spec["diameter"]
+        # 3. level floors, exactly
+        job, wide = Program(level, spec), 2 * r
         for z, _ in mesh.flats(block.tris):
             if z < bottom - 1e-6 or z > -1e-6:  # nothing is above the block
                 continue

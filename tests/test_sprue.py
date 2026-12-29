@@ -131,6 +131,10 @@ def test_a_part_is_milled_from_the_sides_it_needs(tmp_path, capsys):
     code, told = answer(capsys, "cnc", stl(tmp_path / "side.stl", tris), "--every-side", "--out", tmp_path / "out")
     assert code == 0 and [side["up"] for side in told["sides"]] == names and told["surface_finished_percent"] > 97
     assert all(side["cut_into_part_mm"] < 0.05 and side["rapid_into_material"] == 0 for side in told["sides"])
+    film = (tmp_path / "out" / "cam_underside.glb").read_bytes()
+    doc = json.loads(film[20:20 + int.from_bytes(film[12:16], "little")])
+    slab = next(node["extras"]["grows"] for node in doc["nodes"] if node["name"] == "Material")
+    assert slab["at"][0] == 0 and slab["count"][0] > 0  # the film begins before the cut
     assert all(o["stick_out_mm"] <= mill.REACH * float(o["tool"].split()[0]) + 1 for side in told["sides"] for o in side["operations"] if "mill" in o["tool"])
 
 
