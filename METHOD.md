@@ -20,6 +20,7 @@ Three rules hold everywhere.
 |---|---|
 | `mesh.py`, `shapes.py` | Triangles, sections, flat outlines: grow, cut, join |
 | `printer.py`, `engine/` | Finds the settings of a printer and runs the engine |
+| `setup.py` | The part on the bed, before slicing |
 | `waves.py` | Overhangs in the air |
 | `mill.py`, `feeds.py` | Tool paths and feeds for the mill |
 | `laser.py` | Laser cutting and nesting |
@@ -78,6 +79,18 @@ A gently curved top turns into steps, one for every layer. The engine can lift a
 On a dome of 100 mm radius the mean error of the surface falls from 109 µm to 23 µm for 5 % more time.
 
 > The idea is from Song et al., *Anti-aliasing for fused filament deposition* (2017), a historical baseline. The current state is described in *Double QuickCurve: revisiting 3-axis non-planar 3D printing*, Eurographics 2025, [hal-05466215](https://hal.science/hal-05466215).
+
+### 2.3 Before slicing (`sprue setup`)
+
+**The bed.** Outline, height and the rectangle the printer keeps free come from the preset of the printer. The outline is a rectangle for most and a polygon for round beds. The grid has a line every 10 mm, a stronger one every 50 mm.
+
+**The best way up.** Every flat face, the 80 largest at most, is tried as the foot. For each, the area steeper than the preset's support angle is multiplied by its height above the bed, which is the room the supports would fill. The way with the least wins; between ways that differ by less than 5 % of the part's volume, the larger foot wins. Ways with a foot under 5 % of the largest one are left out.
+
+Supports are counted down to the bed, also where the part itself is in between, so a part with a deep hollow can be judged worse than it is. The result is a proposal: `--then x`, `y`, `z` and `--face-down` change it.
+
+> Trying every flat face is the idea of Schranz's *Tweaker* (2016), a historical baseline. Its fitted weights are left out.
+
+**Copies.** They stand in rows, 5 mm apart, in the arrangement that fills the bed most evenly. All of them are written as one STL. The engine centres one object on the bed, so the print lies where the preview shows it: within 0.01 mm on a Prusa MK4S and an Anycubic Predator. On the Bambu Lab P1S the program is 2 mm off in Y, which is the nozzle offset in Bambu's own preset.
 
 ## 3. CNC milling
 

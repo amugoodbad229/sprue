@@ -113,7 +113,7 @@ def print_(a):
             text = text.encode()
         whole = np.concatenate(parts)
         found = printer.check(parts, a.copies, moves, answer["features"], oriented=a.orient)
-        replay.printed(a.out / "print.glb", "3D print", moves, answer["features"])
+        replay.printed(a.out / "print.glb", "3D print", moves, answer["features"], presets["machine"])
     finally:
         draft.unlink(missing_ok=True)
     about |= {
@@ -121,6 +121,16 @@ def print_(a):
         "part_mm": [round(float(v), 2) for v in np.ptp(whole, axis=(0, 1))], "copies": a.copies, "supports": a.supports, **found, "warnings": answer["warnings"], "statistics": {"units": told["units"], **told["summary"]}, "before": f"The bed temperature is for a {presets['process']['curr_bed_type']}. If another plate is in the printer, name it with --plate.", "replay": [str(a.out / "print.glb")],
     }
     return _release(a.out, "print", {"print.gcode": text}, about)
+
+
+def setup_(a):
+    """The part as it will stand on the printer. The STL it writes is what `print` takes afterwards, without --orient or --copies."""
+    from . import mesh, printer, setup
+    tris = _solid(a.part)
+    presets = printer.choose(a.printer, a.material, a.quality, a.plate)
+    whole, facts = setup.show(tris, presets, a.copies, a.turn, a.then, a.face_down, a.out / "print_setup.glb")
+    mesh.write(a.out / "print_setup.stl", whole)
+    return {"ok": True, **facts, "part": str(a.out / "print_setup.stl"), "preview": str(a.out / "print_setup.glb")}
 
 
 def laser_(a):
@@ -143,7 +153,7 @@ def laser_(a):
 def printers(a):
     from . import printer
     names = printer.printers(" ".join(a.words))
-    return {"ok": True, "count": len(names), "printers": names[:200]}
+    return {"ok": True, "count": len(names), "printers": names if a.all else names[:200]}
 
 
 def engine(a):
@@ -177,10 +187,6 @@ def main(words=None):
 
     p = kinds.add_parser("print", help="STL to G-code for a 3D printer, with OrcaSlicer's engine")
     p.add_argument("part", nargs="+", type=Path)
-    p.add_argument("--printer", required=True, help='for example "Bambu Lab P1S 0.4 nozzle"; see: sprue printers')
-    p.add_argument("--material", default="PLA")
-    p.add_argument("--quality", choices=("draft", "normal", "fine"), default="normal")
-    p.add_argument("--plate", choices=printer.PLATES[1:], help="the build plate in the printer; the bed temperature depends on it")
     p.add_argument("--supports", choices=("auto", "on", "off"), default="auto", help="auto keeps what the printer's settings say")
     p.add_argument("--waves", action="store_true", help="print level overhangs in the air, line by line, instead of on supports (new method, proven with PLA)")
     p.add_argument("--smooth-top", action="store_true", help="follow gently curved tops with the nozzle instead of leaving steps")
@@ -188,6 +194,21 @@ def main(words=None):
     p.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="any OrcaSlicer process setting, such as sparse_infill_density=30%%")
     p.set_defaults(run=print_)
+
+    p = kinds.add_parser("setup", help="shows a part on the bed of a printer before it is sliced, and turns it")
+    p.add_argument("part", type=Path)
+    p.add_argument("--copies", type=int, default=1)
+    p.add_argument("--turn", type=float, nargs=9, default=(1, 0, 0, 0, 1, 0, 0, 0, 1), metavar="M", help="how the part is turned already: `turn` of the last answer")
+    act = p.add_mutually_exclusive_group()
+    act.add_argument("--then", choices=("best", "x", "y", "z"), help="best: the way up that needs the least support; x, y, z: a quarter turn about that axis")
+    act.add_argument("--face-down", type=float, nargs=3, metavar=("X", "Y", "Z"), help="put the face at this point of the preview on the bed, mm with z up from the middle of the bed")
+    p.set_defaults(run=setup_)
+    for name in ("print", "setup"):
+        p = kinds.choices[name]
+        p.add_argument("--printer", required=True, help='for example "Bambu Lab P1S 0.4 nozzle"; see: sprue printers')
+        p.add_argument("--material", default="PLA")
+        p.add_argument("--quality", choices=("draft", "normal", "fine"), default="normal")
+        p.add_argument("--plate", choices=printer.PLATES[1:], help="the build plate in the printer; the bed temperature depends on it")
 
     p = kinds.add_parser("cnc", help="STL to G-code for a 3-axis mill or router")
     p.add_argument("part", type=Path)
@@ -220,10 +241,11 @@ def main(words=None):
 
     p = kinds.add_parser("printers", help="lists the printers that are known")
     p.add_argument("words", nargs="*")
+    p.add_argument("--all", action="store_true", help="all of them, not the first 200")
     p.set_defaults(run=printers)
     kinds.add_parser("engine", help="fetches the slicing engine").set_defaults(run=engine)
 
-    for name in ("print", "cnc", "laser"):
+    for name in ("print", "setup", "cnc", "laser"):
         kinds.choices[name].add_argument("--out", type=Path, default=Path("."), help="folder for the results")
     a = top.parse_args(words)
     begun = time.time()

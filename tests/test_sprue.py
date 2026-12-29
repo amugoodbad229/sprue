@@ -1,11 +1,10 @@
 import json
 import math
-import struct
 
 import numpy as np
 import pytest
 
-from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, shapes, waves
+from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, setup, shapes, waves
 from sprue.stock import Stock
 
 N = 96
@@ -31,9 +30,7 @@ def solid(*rings):
 
 
 def stl(path, tris):
-    rows = np.zeros(len(tris), np.dtype([("n", "<3f4"), ("p", "<f4", (3, 3)), ("a", "<u2")]))
-    rows["p"] = tris
-    path.write_bytes(b"\0" * 80 + struct.pack("<I", len(tris)) + rows.tobytes())
+    mesh.write(path, tris)
     return path
 
 
@@ -182,6 +179,37 @@ def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     text = (tmp_path / "print.gcode").read_text("utf-8")
     assert told["statistics"]["time"] > 0 and len(json.dumps(told)) < 6000  # an agent reads all of it
     assert told["plate"] == "High Temp Plate" and "\nM140 S60" in text and "\nM104 " in text
+
+
+def test_a_part_is_set_up_the_way_it_will_be_printed(tmp_path, capsys):
+    turned = stl(tmp_path / "part.stl", ISLAND[:, ::-1] * (1, 1, -1))  # upside down: its floor hangs over the rim
+    words = ("setup", turned, "--printer", "Bambu Lab P1S 0.4 nozzle", "--out", tmp_path)
+    code, told = answer(capsys, *words)
+    assert code == 0 and told["fits"] and told["overhang_mm2"] > 1000 and "PETG" in told["materials"], told
+    code, best = answer(capsys, *words, "--then", "best", "--copies", 3)
+    whole = mesh.read(best["part"])
+    assert best["overhang_mm2"] == 0 and best["touches_plate_mm2"] == pytest.approx(3000) and best["part_mm"] == [60, 50, 14]
+    assert mesh.open_edges(whole) == 0 and mesh.volume(whole) == pytest.approx(3 * mesh.volume(ISLAND), rel=1e-4) and whole[..., 2].min() == pytest.approx(0, abs=1e-4)
+    # Two quarter turns are a half turn, and the face that is touched goes down.
+    first = answer(capsys, *words, "--then", "x")[1]
+    assert answer(capsys, *words, "--turn", *first["turn"], "--then", "x")[1]["overhang_mm2"] == 0
+    side = answer(capsys, *words, "--face-down", 30, 0, 7)[1]
+    assert side["part_mm"] == [14, 50, 60] and side["touches_plate_mm2"] == pytest.approx(50 * 14)
+    crowd = answer(capsys, *words, "--copies", 99)[1]
+    assert not crowd["fits"] and "99 copies" in crowd["why_not"]
+
+
+def test_the_floor_is_the_bed_of_the_printer(tmp_path):
+    square, kept, high = setup.bed(printer.choose("Bambu Lab P1S 0.4 nozzle")["machine"])
+    assert np.ptp(square, axis=0).tolist() == [256, 256] and kept.max(0).tolist() == [18, 28] and high == 250
+    round_ = setup.bed(printer.choose("Anycubic Predator 0.4 nozzle")["machine"])[0]
+    assert len(round_) == 72 and setup.inside(np.array([[184.0, 0]]), round_) and not setup.inside(np.array([[150.0, 150]]), round_)
+    piece = setup.crop(square, np.array([-20, 100]), np.array([40, 140]))
+    assert piece.min(0).tolist() == [0, 100] and piece.max(0).tolist() == [40, 140]
+    film = scene.Scene()
+    setup.floor(film, round_, (0, 0))
+    ends = {n["name"]: film.accessors[film.meshes[n["mesh"]]["primitives"][0]["attributes"]["POSITION"]]["max"] for n in film.nodes}
+    assert set(ends) == {"Build plate", "Grid 10 mm", "Grid 50 mm"} and ends["Grid 50 mm"][1] == 0 and ends["Build plate"][0] == pytest.approx(0.185, abs=1e-3)
 
 
 def test_an_arm_is_printed_in_the_air_and_a_bridge_is_left_alone(tmp_path, capsys):

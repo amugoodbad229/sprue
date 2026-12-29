@@ -18,11 +18,20 @@ git clone https://github.com/amugoodbad229/sprue && cd sprue
 uv sync
 uv run sprue engine                       # once, only for 3D printing
 uv run sprue printers p1s                 # what is my printer called?
+uv run sprue setup part.stl --printer "Bambu Lab P1S 0.4 nozzle" --then best --out job    # look first: turned, on the bed
 uv run sprue print part.stl --printer "Bambu Lab P1S 0.4 nozzle" --material PLA --out job
 uv run sprue print arm.stl --printer "Bambu Lab A1 mini 0.4 nozzle" --waves --out job
 uv run sprue cnc part.stl --material aluminium --both-sides --out job
 uv run sprue laser plate.svg --material plywood --thickness 3 --copies 3 --out job
 ```
+
+## Look before you slice
+
+![Four copies on the grid of the printer's own bed: as drawn, and the best way up](docs/setup.png)
+
+*Four copies of a part on a Bambu Lab P1S: as drawn, and with `--then best`. The printer keeps the red corner free.*
+
+`sprue setup` puts the part on the bed of the chosen printer, in its true size and shape with a line every 10 mm. `--then best` finds the way up that needs the least support, `--then x`, `y` or `z` gives a quarter turn, `--face-down X Y Z` puts a face on the bed, and `--copies` fills it. What would need support is orange, seen from below. The `print_setup.stl` it writes is printed exactly where the preview shows it.
 
 ## Built from published methods
 

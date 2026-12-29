@@ -25,6 +25,12 @@ def read(path):
     return out
 
 
+def write(path, tris):
+    rows = np.zeros(len(tris), np.dtype([("n", "<3f4"), ("p", "<f4", (3, 3)), ("a", "<u2")]))
+    rows["p"] = tris
+    Path(path).write_bytes(b"\0" * 80 + struct.pack("<I", len(tris)) + rows.tobytes())
+
+
 def normals(tris):
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     size = np.linalg.norm(n, axis=1)

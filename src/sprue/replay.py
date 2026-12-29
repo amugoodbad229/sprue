@@ -110,8 +110,9 @@ def mill(path, title, block, jobs, material, frames=24, under=None):
     film.write(path, title, times, told, seconds=round(whole))
 
 
-def printed(path, title, moves, features, bed=None):
-    """The print, bead by bead. moves: the rows ovslice wrote."""
+def printed(path, title, moves, features, machine):
+    """The print, bead by bead, on the piece of the printer's bed around it. moves: the rows ovslice wrote."""
+    from . import setup
     film = sc.Scene()
     m = np.asarray(moves, float)
     kind = m[:, 7].astype(int)
@@ -145,8 +146,9 @@ def printed(path, title, moves, features, bed=None):
         shape, owner = sc.beads(starts, middle, size, max(500, int(share * len(spots))))
         if len(shape[2]):
             film.part(features[f], shape, film.material(color(features[f]), 0.6), sc.growth(owner, clock[spots], t))
-    margin = 12.0
-    film.part("Build plate", sc.slab((*(low - origin[:2] - margin), -2.0), (*(high - origin[:2] + margin), 0.0)), film.material(rgb("#23272e"), 0.9))
+    outline = setup.bed(machine)[0]
+    near = setup.crop(outline, low - 20, high + 20)
+    setup.floor(film, near if len(near) > 2 else outline, origin[:2])
     head = film.node({"name": "Print head"})
     film.part("Nozzle", sc.lathe([(0, 0), (0.45, 0), (3.2, 3.6), (3.2, 5), (0, 5)]), film.material(rgb("#d6a24a"), 0.3, 0.2), parent=head)
     film.part("Heater block", sc.slab((-4, -3, 5), (4, 3, 10)), film.material(rgb("#aab2bd"), 0.4, 0.2), parent=head)

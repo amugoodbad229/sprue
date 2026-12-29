@@ -127,6 +127,13 @@ def choose(printer, material="PLA", quality="normal", plate=None):
     return {k: {**v, "name": n} for k, n, v in (("machine", name, machine), ("process", process, {**processes[process], "curr_bed_type": plate or _plate(machine)}), ("filament", filament, filaments[filament]))}
 
 
+def materials(name):
+    """The kinds of plastic a printer has settings for."""
+    maker = dict(_pack("index"))[name]
+    found = _fitting(maker, "filament", name, _flat(maker, "machine", name))
+    return sorted({t for f in found.values() for t in _names(f.get("filament_type"))[:1]})
+
+
 def engine():
     """Where ovslice is: OVSLICE names it, or it lies in the engine folder next to this package or on the path."""
     from shutil import which
