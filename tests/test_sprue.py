@@ -5,8 +5,8 @@ import struct
 import numpy as np
 import pytest
 
-from ovmake import check, cli, gcode, laser, mesh, mill, printer, scene
-from ovmake.stock import Stock
+from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, shapes, waves
+from sprue.stock import Stock
 
 N = 96
 
@@ -77,6 +77,28 @@ def test_a_changed_number_in_the_file_is_found(flavour):
         gcode.prove({**files, name: "\n".join(lines)}, jobs)
 
 
+def test_the_feed_follows_the_force():
+    # The law against six of the forces measured in the paper (table 1): width of cut mm, feed mm/min, newton.
+    law = lambda wide, feed: 0.3797 * wide ** feeds.WIDTH * feed ** feeds.FEED
+    for wide, feed, force in ((0.2, 100, 1.81), (0.2, 600, 5.10), (0.6, 300, 7.54), (0.8, 500, 14.19), (1.2, 100, 7.14), (1.2, 600, 22.19)):
+        assert law(wide, feed) == pytest.approx(force, rel=0.13)
+    spec = mill.tool("flat", 6, "aluminium", {"rpm": 12000, "feed": 5000})
+
+    def feed(wide, deep):
+        """The feed in the middle of a straight cut along the edge of a block."""
+        job = mill.Program("Clear the bulk", spec)
+        job.go(-10, wide - 3, 5)
+        job.go(-10, wide - 3, -deep, spec["plunge"])
+        job.go(70, wide - 3, -deep, spec["feed"])
+        feeds.even((60, 40, 10), [job], 5000, mill.BITE)
+        return next(row[3] for row in job.rows[2:] if row[0] > 30) / spec["feed"]
+    usual, down = mill.BITE * 6, spec["down"]
+    assert feed(usual, down) == pytest.approx(1, abs=0.08)
+    assert feed(4, down) == pytest.approx((4 / usual) ** (-feeds.WIDTH / feeds.FEED), rel=0.1) and feed(6, 2 * down) == pytest.approx(feeds.SLOWEST, abs=0.01)
+    assert feed(usual, 2 * down) == pytest.approx(2 ** (-1 / feeds.FEED), rel=0.1)
+    assert feed(0.5, down) == pytest.approx(feeds.FASTEST, abs=0.01)
+
+
 def test_what_no_tool_reaches_is_told():
     groove = solid((0,), (18, -6), (18, -1), (16, -1), (16, 1), (18, 1), (18, 6), (6,))
     assert check.hidden(groove, both_sides=True) == pytest.approx(math.pi * (18 ** 2 - 16 ** 2) * 2, rel=0.05)
@@ -138,6 +160,16 @@ def test_the_command_line_answers_in_json_and_leaves_no_old_program(tmp_path, ca
     assert code == 0 and len(told["sides"]) == 2 and {p.name for p in out.glob("*.nc")} == {"cam.nc", "cam_back.nc"} and len(told["replay"]) == 2
 
 
+def test_waves_fill_an_overhang_from_its_shore():
+    here, solid = [shapes.box((0, 0), (30, 20))], [shapes.box((0, 0), (10, 20))]
+    lines, share = waves.fronts(shapes.minus(here, solid), solid, here, 0.35, 0.2)
+    # Straight shore, straight waves: one every 0.35 mm, each beside the one before.
+    middle = sorted(float(np.interp(10, *path[np.argsort(path[:, 1])][:, ::-1].T)) for path, flow in lines[:-1] if flow == 1)
+    assert middle[0] == pytest.approx(10.175, abs=0.01) and np.diff(middle) == pytest.approx(0.35, abs=0.005)
+    assert share > 0.98 and lines[-1][0][:, 0].max() == pytest.approx(29.8, abs=0.01)
+    assert waves.fronts(shapes.minus(here, solid), [], here, 0.35, 0.2) == ([], 0.0)  # nothing to hold on to
+
+
 def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     try:
         printer.engine()
@@ -150,3 +182,40 @@ def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     text = (tmp_path / "print.gcode").read_text("utf-8")
     assert told["statistics"]["time"] > 0 and len(json.dumps(told)) < 6000  # an agent reads all of it
     assert told["plate"] == "High Temp Plate" and "\nM140 S60" in text and "\nM104 " in text
+
+
+def test_an_arm_is_printed_in_the_air_and_a_bridge_is_left_alone(tmp_path, capsys):
+    try:
+        printer.engine()
+    except mesh.Refused:
+        pytest.skip("the slicing engine is not here")
+
+    def prism(outline):  # the outline (x, z) of a part that is 20 mm deep, and its triangles
+        points, tris = outline
+        flat = [[(points[i][0], y, points[i][1]) for i in (t if y else t[::-1])] for y in (0, 20) for t in tris]
+        ring = list(zip(points, points[1:] + points[:1]))
+        side = [q for (a, b), (c, d) in ring for q in ([(a, 0, b), (c, 0, d), (c, 20, d)], [(a, 0, b), (c, 20, d), (a, 20, b)])]
+        out = np.array(flat + side, float)
+        return out if mesh.volume(out) > 0 else out[:, ::-1]
+    arm = prism(([(0, 0), (12, 0), (12, 10), (36, 10), (36, 13), (12, 13), (0, 13)], [(0, 1, 2), (0, 2, 6), (2, 5, 6), (2, 3, 4), (2, 4, 5)]))
+    gate = prism(([(0, 0), (8, 0), (8, 10), (28, 10), (28, 0), (36, 0), (36, 13), (28, 13), (8, 13), (0, 13)],
+                  [(0, 1, 2), (0, 2, 9), (2, 8, 9), (2, 3, 7), (2, 7, 8), (3, 4, 5), (3, 5, 6), (3, 6, 7)]))
+    assert mesh.open_edges(arm) == mesh.open_edges(gate) == 0
+    code, told = answer(capsys, "print", stl(tmp_path / "arm.stl", arm), "--printer", "Bambu Lab A1 mini 0.4 nozzle", "--waves", "--out", tmp_path)
+    assert code == 0, told
+    assert told["waves"]["overhangs"] == 1 and told["waves"]["touching"] > 0.99 and told["waves"]["area_mm2"] == pytest.approx(480, abs=2) and not told["warnings"]
+    text = (tmp_path / "print.gcode").read_text("utf-8")
+    layer = text.split("; Z_HEIGHT: 10.2\n")[1].split("; CHANGE_LAYER")[0]
+    x, laid = 0.0, 0.0
+    for line in layer.split("; FEATURE: Wave overhang")[0].splitlines():  # the engine's own lines end where the post ends
+        word = dict(waves._WORD.findall(line)) if line.startswith("G1 ") else {}
+        x = float(word.get("X", x))
+        if "X" in word and float(word.get("E", 0)) > 0:
+            laid = max(laid, x)
+    assert laid <= 90 - 18 + 12 + 0.01 and "M104 S200" in layer and "M109 S220" in layer
+    # A nozzle beside the middle of the head, and a printer that counts its filament from the start of the job.
+    for name in ("Bambu Lab P1S 0.4 nozzle", "Anycubic Kobra Plus 0.4 nozzle"):
+        code, told = answer(capsys, "print", tmp_path / "arm.stl", "--printer", name, "--waves", "--out", tmp_path)
+        assert code == 0 and told["footprint_error_mm"] < 0.1 and told["waves"]["touching"] > 0.99, told
+    code, told = answer(capsys, "print", stl(tmp_path / "gate.stl", gate), "--printer", "Bambu Lab A1 mini 0.4 nozzle", "--waves", "--smooth-top", "--out", tmp_path)
+    assert code == 0 and told["waves"]["overhangs"] == 0, told

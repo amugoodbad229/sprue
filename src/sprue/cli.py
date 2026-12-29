@@ -1,4 +1,4 @@
-"""ovmake: a part in, a checked machine program and its replay out.
+"""sprue: a part in, a checked machine program and its replay out.
 
 Every command prints one JSON object. The exit code is 0 for a finished job, 1 when it was refused with a reason, 2 for wrong words.
 """
@@ -76,7 +76,7 @@ def cnc(a):
         films.append(str(film))
         about["sides"].append({
             "block_mm": [round(float(v), 2) for v in block.size], "zero": "front left corner of the block, on its top", "difference_from_plan_mm": round(off, 4), **told,
-            "operations": [{"name": j.title, "tool": j.tool["name"], "rpm": j.tool["rpm"], "feed_mm_min": j.tool["feed"], "minutes": round(s / 60, 1)} for j, s in zip(jobs, told["seconds"])], "notes": notes})
+            "operations": [{"name": j.title, "tool": j.tool["name"], "rpm": j.tool["rpm"], "feed_mm_min": j.tool["feed"], "minutes": round(s / 60, 1)} for j, s in zip(jobs, told["seconds"])], "feed_by_force": notes})
         about["sides"][-1].pop("seconds")
     unseen = check.hidden(tris, a.both_sides)
     if unseen > max(1.0, 1e-3 * abs(mesh.volume(tris))):
@@ -90,23 +90,33 @@ def cnc(a):
 
 
 def print_(a):
-    from . import printer, replay
+    from . import printer, replay, waves
     parts = [_solid(p) for p in a.part]
     presets = printer.choose(a.printer, a.material, a.quality, a.plate)
     for tris in parts:
         if not a.orient:
             printer.fits(tris, presets["machine"])
     changes = dict(c.split("=", 1) for c in a.set or [])
+    if a.smooth_top:
+        changes = {"zaa_enabled": 1, **changes}
+    if a.waves:
+        if a.supports == "on":
+            raise Refused("--waves prints overhangs without support. Leave --supports out.")
+        a.supports, changes = "off", {**changes, **waves.ENGINE}
+    about = {}
     draft = a.out / "print.gcode.part"
     try:
         answer, told, moves = printer.slice(a.part, draft, presets, a.copies, a.orient, {"auto": None, "on": True, "off": False}[a.supports], changes)
+        text = draft.read_bytes()
+        if a.waves:
+            text, about["waves"], moves = printer.wave(text.decode(), presets, answer, told, moves)
+            text = text.encode()
         whole = np.concatenate(parts)
         found = printer.check(parts, a.copies, moves, answer["features"], oriented=a.orient)
         replay.printed(a.out / "print.glb", "3D print", moves, answer["features"])
-        text = draft.read_bytes()
     finally:
         draft.unlink(missing_ok=True)
-    about = {
+    about |= {
         "machine": "printer", "engine": answer["engine"], "printer": presets["machine"]["name"], "process": presets["process"]["name"], "filament": presets["filament"]["name"], "plate": presets["process"]["curr_bed_type"],
         "part_mm": [round(float(v), 2) for v in np.ptp(whole, axis=(0, 1))], "copies": a.copies, "supports": a.supports, **found, "warnings": answer["warnings"], "statistics": {"units": told["units"], **told["summary"]}, "before": f"The bed temperature is for a {presets['process']['curr_bed_type']}. If another plate is in the printer, name it with --plate.", "replay": [str(a.out / "print.glb")],
     }
@@ -144,9 +154,9 @@ def engine(a):
     if not here:
         raise Refused("There is no slicing engine for this kind of computer yet. CNC and laser jobs work without it.")
     from . import printer
-    ask = lambda address: urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "ovmake"}), timeout=60)
-    with ask("https://api.github.com/repos/amugoodbad229/ovmake/releases/latest") as told:
-        pack = next(f for f in json.load(told)["assets"] if f["name"] == f"ovmake-{here}.zip")
+    ask = lambda address: urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "sprue"}), timeout=60)
+    with ask("https://api.github.com/repos/amugoodbad229/sprue/releases/latest") as told:
+        pack = next(f for f in json.load(told)["assets"] if f["name"] == f"sprue-{here}.zip")
     with ask(pack["browser_download_url"]) as got:
         data = got.read()
     if "sha256:" + hashlib.sha256(data).hexdigest() != pack["digest"]:
@@ -162,16 +172,18 @@ def engine(a):
 
 def main(words=None):
     from . import printer
-    top = argparse.ArgumentParser(prog="ovmake", description="Turns a part into a checked program for a 3D printer, CNC mill or laser cutter, with a replay of the whole job.")
+    top = argparse.ArgumentParser(prog="sprue", description="Turns a part into a checked program for a 3D printer, CNC mill or laser cutter, with a replay of the whole job.")
     kinds = top.add_subparsers(dest="kind", required=True)
 
     p = kinds.add_parser("print", help="STL to G-code for a 3D printer, with OrcaSlicer's engine")
     p.add_argument("part", nargs="+", type=Path)
-    p.add_argument("--printer", required=True, help='for example "Bambu Lab P1S 0.4 nozzle"; see: ovmake printers')
+    p.add_argument("--printer", required=True, help='for example "Bambu Lab P1S 0.4 nozzle"; see: sprue printers')
     p.add_argument("--material", default="PLA")
     p.add_argument("--quality", choices=("draft", "normal", "fine"), default="normal")
     p.add_argument("--plate", choices=printer.PLATES[1:], help="the build plate in the printer; the bed temperature depends on it")
     p.add_argument("--supports", choices=("auto", "on", "off"), default="auto", help="auto keeps what the printer's settings say")
+    p.add_argument("--waves", action="store_true", help="print level overhangs in the air, line by line, instead of on supports (new method, proven with PLA)")
+    p.add_argument("--smooth-top", action="store_true", help="follow gently curved tops with the nozzle instead of leaving steps")
     p.add_argument("--copies", type=int, default=1)
     p.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="any OrcaSlicer process setting, such as sparse_infill_density=30%%")

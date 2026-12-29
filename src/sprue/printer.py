@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import mesh
+from . import mesh, waves
 from .mesh import Refused
 
 LIBRARY = "OrcaFilamentLibrary"  # filaments every maker builds on
@@ -103,7 +103,7 @@ def choose(printer, material="PLA", quality="normal", plate=None):
         near = printers(printer)
         found = next(((n, m) for n, m in _pack("index") if n in near and re.search(r"\b0\.4\b", n)), None) if near else None
         if not found or len({re.sub(r"\s*\(?\d\.\d+.*", "", n) for n in near}) > 1:
-            raise Refused(f"No printer is called {printer!r}." + (f" Did you mean one of: {', '.join(near[:12])}?" if near else " Ask for the list with: ovmake printers <words>"))
+            raise Refused(f"No printer is called {printer!r}." + (f" Did you mean one of: {', '.join(near[:12])}?" if near else " Ask for the list with: sprue printers <words>"))
     name, maker = found
     machine = _flat(maker, "machine", name)
     nozzle = float(_names(machine.get("nozzle_diameter") or "0.4")[0].split(",")[0])
@@ -134,7 +134,7 @@ def engine():
     places = [os.environ.get("OVSLICE"), Path(__file__).parents[2] / "ovslice" / exe, which("ovslice")]
     found = next((Path(p) for p in places if p and Path(p).is_file()), None)
     if not found:
-        raise Refused("The slicing engine is not here yet. Fetch it with: ovmake engine")
+        raise Refused("The slicing engine is not here yet. Fetch it with: sprue engine")
     return found
 
 
@@ -156,8 +156,15 @@ def slice(parts, out, presets, copies=1, orient=False, supports=None, changes=No
     presets = {k: dict(v) for k, v in presets.items()}
     if supports is not None:
         presets["process"]["enable_support"] = "1" if supports else "0"
+    machine = presets["machine"]
     for key, value in (changes or {}).items():
         presets["process"][key] = str(value)
+        if key in machine:
+            machine[key] = str(value)
+    # The engine refuses Marlin printers that count every line on its own and never start again from zero; some of its own presets are like that.
+    own = ["\n".join(v) if isinstance(v, list) else str(v or "") for v in map(machine.get, ("before_layer_change_gcode", "layer_change_gcode"))]
+    if str(machine.get("gcode_flavor")).startswith("marlin") and str(machine.get("use_relative_e_distances", "1")) != "0" and not re.search(r"(?m)^\s*G92\s+E0", "\n".join(own)):
+        machine["layer_change_gcode"] = f"{own[1]}\nG92 E0"
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         words = [str(tool)]
@@ -179,6 +186,28 @@ def slice(parts, out, presets, copies=1, orient=False, supports=None, changes=No
         return answer, json.loads((folder / "s.json").read_text("utf-8")), moves
 
 
+def wave(text, presets, answer, told, moves):
+    """Prints the level overhangs in the air: (text, facts, moves), with the answer and the statistics of the engine brought up to date."""
+    first = lambda kind, key, usual: float(_names(presets[kind].get(key) or usual)[0].split(",")[0])
+    nozzle, thread = first("machine", "nozzle_diameter", "0.4"), np.pi / 4 * first("filament", "filament_diameter", "1.75") ** 2 / first("filament", "filament_flow_ratio", "1")
+    kind = _names(presets["filament"].get("filament_type"))[0]
+    new, facts, left, changed = waves.write(text, nozzle, thread, first("machine", "retraction_length", "0.8"), kind)
+    if changed and not left:  # the engine did not know that the waves hold these
+        answer["warnings"] = [w for w in answer["warnings"] if "floating" not in w]
+    if left:
+        answer["warnings"].append(f"{len(left)} overhangs hang on nothing beside them, the first at {left[0][0]:g} mm and {max(a for _, a in left):.0f} mm2 the largest. They need supports.")
+    if not changed:
+        return text, facts, moves
+    if kind not in waves.HOT:
+        answer["warnings"].append(f"Wave overhangs were only proven with PLA, not with {kind}. Print a small test first.")
+    facts["touching"] = waves.prove(new, nozzle)
+    rows, answer["features"] = waves.moves(new, moves, answer["features"], changed, thread)
+    whole = told["summary"]
+    whole["time"] = round(whole["time"] + float(rows[:, 6].sum() - moves[:, 6].sum()), 1)
+    whole["features"] |= {waves.NAME: {"time": round(facts["length_mm"] / waves.SPEED, 1), "volume": facts["plastic_mm3"]}}
+    return new, facts, rows
+
+
 def check(parts, copies, moves, features, oriented=False):
     """What the finished toolpath weighs up to, beside the part itself."""
     laid = (moves[:, 7] == 10) & (moves[:, 3] > 0)
@@ -192,7 +221,7 @@ def check(parts, copies, moves, features, oriented=False):
     step = float(np.percentile(h[laid], 99))
     if not oriented and abs(told["printed_height_mm"] - tall) > step + 0.05:
         raise Refused(f"The print would be {told['printed_height_mm']} mm tall and the part is {tall:.2f} mm. Nothing was released.")
-    walls = laid & (names == "Outer wall")
+    walls = laid & np.isin(names, ("Outer wall", waves.NAME))
     if len(parts) == copies == 1 and not oriented and walls.any():
         edge = np.ptp(moves[walls, :2], axis=0) + float(np.median(w[walls]))
         size = np.ptp(parts[0], axis=(0, 1))[:2]

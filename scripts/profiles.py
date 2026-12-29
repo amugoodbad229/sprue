@@ -1,4 +1,4 @@
-"""Packs OrcaSlicer's printer presets into src/ovmake/data/profiles.zip. Run it again whenever engine/ORCA_TAG changes.
+"""Packs OrcaSlicer's printer presets into src/sprue/data/profiles.zip. Run it again whenever engine/ORCA_TAG changes.
 
     uv run python scripts/profiles.py <OrcaSlicer checkout at that tag>/resources/profiles
 """
@@ -31,4 +31,4 @@ def main(source, target):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(__file__).parents[1] / "src/ovmake/data/profiles.zip")
+    main(Path(sys.argv[1]), Path(__file__).parents[1] / "src/sprue/data/profiles.zip")

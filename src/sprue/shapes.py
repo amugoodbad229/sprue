@@ -90,3 +90,26 @@ def spaced(loop, step):
         n = max(1, int(np.ceil(np.linalg.norm(b - a) / step)))
         out.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
     return np.concatenate(out)
+
+
+def track(path, width):
+    """The outline of a line that is `width` wide."""
+    return pg.offset_polyline(np.asarray(path, float).tolist(), width / 2, pg.JoinStyle.ROUND, pg.EndStyle.ROUND)
+
+
+def front(done, before, room, step):
+    """The parts of the edge of `done` that reach into the material, as open paths."""
+    inner = grow(room, -0.03)
+    out = []
+    for loop in done:
+        path = spaced(loop, step)
+        new = within(path, inner) & ~within(path, before)
+        if new.all():
+            out.append(path)
+            continue
+        # Start at a gap, so that no path is broken where the loop happens to begin.
+        first = int(np.argmin(new))
+        path, new = np.roll(path[:-1], -first, axis=0), np.roll(new[:-1], -first)
+        edges = np.flatnonzero(np.diff(np.r_[False, new, False].astype(int)))
+        out += [path[a:b] for a, b in zip(edges[::2], edges[1::2]) if b - a > 1]
+    return out

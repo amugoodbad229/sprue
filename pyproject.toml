@@ -1,6 +1,6 @@
 [project]
-name = "ovmake"
-version = "0.1.2"
+name = "sprue"
+version = "0.2.0"
 description = "Turns a 3D part into a program for a 3D printer, CNC mill or laser cutter, checks the program and shows it being made."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-ovmake = "ovmake.cli:main"
+sprue = "sprue.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9"]

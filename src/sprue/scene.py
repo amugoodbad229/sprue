@@ -60,7 +60,7 @@ class Scene:
 
     def write(self, path, title, times=(), signals=(), **facts):
         doc = {
-            "asset": {"version": "2.0", "generator": "ovmake", "extras": {"title": title, **facts}}, "scene": 0, "scenes": [{"nodes": self.roots}],
+            "asset": {"version": "2.0", "generator": "sprue", "extras": {"title": title, **facts}}, "scene": 0, "scenes": [{"nodes": self.roots}],
             "nodes": self.nodes, "meshes": self.meshes, "materials": self.materials, "accessors": self.accessors, "bufferViews": self.views,
         }
         if self.channels:

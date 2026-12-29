@@ -79,31 +79,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ovmake"
-version = "0.1.2"
-source = { editable = "." }
-dependencies = [
-    { name = "numpy" },
-    { name = "opencamlib" },
-    { name = "raygeo" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=2.3" },
-    { name = "opencamlib", specifier = ">=2023.1.11" },
-    { name = "raygeo", specifier = ">=2.10.1" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9" }]
-
-[[package]]
 name = "packaging"
 version = "26.4"
 source = { registry = "https://pypi.org/simple" }
@@ -161,3 +136,28 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/2b/de/d6fab382be0e20e2bcfec3d8d5196418b2b7fc0a3fdb8de8cc3d928c71cf/raygeo-2.10.1-cp311-abi3-manylinux_2_35_x86_64.whl", hash = "sha256:9cf28635b9bd6029334194b20c22750836c112c021a0f3ca31964efb4ec27677", size = 13367904, upload-time = "2026-12-28T20:39:36.554Z" },
     { url = "https://files.pythonhosted.org/packages/b8/0a/352bd666cbe019e78f43297fc57b2a5e910c8dbfeff1aa061812a5bd5c95/raygeo-2.10.1-cp311-abi3-win_amd64.whl", hash = "sha256:ab8da466bbc52df73337bf41ecb7cc58c670ad57409bc22b97952831236ba58d", size = 12120606, upload-time = "2026-12-28T20:39:38.817Z" },
 ]
+
+[[package]]
+name = "sprue"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy" },
+    { name = "opencamlib" },
+    { name = "raygeo" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=2.3" },
+    { name = "opencamlib", specifier = ">=2023.1.11" },
+    { name = "raygeo", specifier = ">=2.10.1" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=9" }]

@@ -1,7 +1,7 @@
 """Programs for a 3-axis CNC mill or router.
 
-The part stands in a block of material, z up. It is cut in the order a machinist would: clear the bulk, finish the level
-floors and the walls, drill the holes, then the curved faces with a ball. Clearing grows outwards from where the material is
+The part stands in a block of material, z up. It is cut in the order a machinist would: clear the bulk, finish the walls
+and the level floors, drill the holes, then the curved faces with a ball. Clearing grows outwards from where the material is
 already gone by the same bite each time, so the load on the tool stays even. Program zero is the front left corner of the
 block, on its top.
 """
@@ -12,7 +12,7 @@ import numpy as np
 import opencamlib as ocl
 from raygeo.geo.algo.polylabel import find_largest_circle
 
-from . import mesh, shapes as sh
+from . import feeds, mesh, shapes as sh
 from .mesh import Refused
 
 # Starting values for carbide tools: cutting speed in m/min, feed for each cutting edge as a share of the tool's diameter, and how deep
@@ -90,24 +90,6 @@ def holes(block, widest):
     return [h for h in found if not sh.inside(h[:2], block.shadow(h[3] + 1e-3))]
 
 
-def _front(done, before, room, step):
-    """The parts of the edge of `done` that reach into the material, as open paths."""
-    inner = sh.grow(room, -0.03)
-    out = []
-    for loop in done:
-        path = sh.spaced(loop, step)
-        new = sh.within(path, inner) & ~sh.within(path, before)
-        if new.all():
-            out.append(path)
-            continue
-        # Start at a gap, so that no path is broken where the loop happens to begin.
-        first = int(np.argmin(new))
-        path, new = np.roll(path[:-1], -first, axis=0), np.roll(new[:-1], -first)
-        edges = np.flatnonzero(np.diff(np.r_[False, new, False].astype(int)))
-        out += [path[a:b] for a, b in zip(edges[::2], edges[1::2]) if b - a > 1]
-    return out
-
-
 def clear(block, z, spec, leave=0.0):
     """Paths that empty every reachable area at z: [(entry, path)], entry None for a start outside the material."""
     r, over = spec["diameter"] / 2, BITE * spec["diameter"]
@@ -137,7 +119,7 @@ def _clear(block, rooms, r, over):
         first = len(out)
         for _ in range(4000):
             before, done = done, sh.both(sh.grow(done, over), room)
-            paths = _front(done, before, room, 0.4 * r)
+            paths = sh.front(done, before, room, 0.4 * r)
             if not paths:
                 break
             out += [[None, path] for path in paths]
@@ -326,7 +308,7 @@ def curved(block, spec, floor, height, pitch=0.1):
 
 
 def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, below=6.0, rough=None, finish=None, ball=None, leave=0.3, scallop=0.01, only_top=False):
-    """Everything one clamping needs: (block, [Program], [notes])."""
+    """Everything one clamping needs: (block, [Program], [what the feeds were changed to])."""
     machine = {"rpm": 12000, "feed": 1500, "size": None, **(machine or {})}
     if material not in MATERIALS:
         raise Refused(f"No cutting values for {material}. Known: {', '.join(MATERIALS)}.")
@@ -353,7 +335,22 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
         _join(job, clear(block, z, big, leave), z, top, rough / 2, [loop for outer, islands in block.room(z, rough / 2, leave) for loop in (outer, *islands)])
         top = z
     out.append(job)
-    # 2. level floors, exactly
+    # 2. upright walls, exactly, step by step: this also empties slots that were too narrow for the large tool
+    job = Program("Finish the walls", small)
+    steep = (abs(block.normals[:, 2]) < 0.02) & (np.ptp(block.tris[..., 2], axis=1) > 0.05)
+    if steep.any():
+        walls = block.tris[steep][..., 2]
+        for z in _levels(float(min(walls.max(), 0)), floors, bottom, max(small["down"], 0.5 * finish)):
+            touched = (walls.min(1) < z + small["down"]) & (walls.max(1) > z + 1e-3)
+            if not touched.any():
+                continue
+            for outer, islands in block.room(z, finish / 2):
+                for loop in (outer, *islands):
+                    if _edge(loop, block, finish / 2):
+                        continue
+                    _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2, [outer, *islands])
+    out.append(job)
+    # 3. level floors, exactly
     job = Program("Finish the floors", small)
     for z, _ in mesh.flats(block.tris):
         if z < bottom - 1e-6:
@@ -370,21 +367,6 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
                 for loop in room:
                     _join(job, [(None, sh.spaced(loop, 5))], z, z + leave + 0.2, finish / 2, [outer, *islands])
                 room = sh.grow(room, -0.45 * finish)
-    out.append(job)
-    # 3. upright walls, exactly
-    job = Program("Finish the walls", small)
-    steep = (abs(block.normals[:, 2]) < 0.02) & (np.ptp(block.tris[..., 2], axis=1) > 0.05)
-    if steep.any():
-        walls = block.tris[steep][..., 2]
-        for z in _levels(float(min(walls.max(), 0)), floors, bottom, max(small["down"], 0.5 * finish)):
-            touched = (walls.min(1) < z + small["down"]) & (walls.max(1) > z + 1e-3)
-            if not touched.any():
-                continue
-            for outer, islands in block.room(z, finish / 2):
-                for loop in (outer, *islands):
-                    if _edge(loop, block, finish / 2):
-                        continue
-                    _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2, [outer, *islands])
     out.append(job)
     # 4. holes, before the ball could fall into them
     for wide in sorted({h[2] for h in drilled}):
@@ -416,6 +398,8 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
             job.go(x, y, SAFE)
     out = [job for job in out if job.rows]
     _soften(out)
+    for title, told in feeds.even(block.size, out, machine["feed"], BITE).items():
+        notes.append({"operation": title, **told})
     return block, out, notes
 
 

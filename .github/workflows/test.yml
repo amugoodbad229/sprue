@@ -16,6 +16,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
-      - run: uv run --frozen ovmake engine || echo "no engine released yet"
+      - run: uv run --frozen sprue engine || echo "no engine released yet"
         shell: bash
       - run: uv run --frozen pytest -q -rs

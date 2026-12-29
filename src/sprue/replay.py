@@ -11,7 +11,7 @@ from .stock import Stock
 PATHS = {
     "Clear the bulk": "#f59e0b", "Finish the floors": "#38bdf8", "Finish the walls": "#2dd4bf", "Finish the curved faces": "#a78bfa", "Drill": "#f472b6",
     "Outer wall": "#f97316", "Inner wall": "#fbbf24", "Overhang wall": "#3b82f6", "Sparse infill": "#ef4444", "Internal solid infill": "#a855f7",
-    "Top surface": "#22c55e", "Bottom surface": "#16a34a", "Bridge": "#60a5fa", "Internal Bridge": "#60a5fa", "Gap infill": "#e5e7eb", "Support": "#4ade80",
+    "Top surface": "#22c55e", "Bottom surface": "#16a34a", "Bridge": "#60a5fa", "Wave overhang": "#22d3ee", "Internal Bridge": "#60a5fa", "Gap infill": "#e5e7eb", "Support": "#4ade80",
     "Support interface": "#15803d", "Support transition": "#15803d", "Skirt": "#94a3b8", "Brim": "#94a3b8", "Ironing": "#fda4af", "Custom": "#64748b",
     "Cut": "#f97316", "Engrave": "#38bdf8", "Rapid": "#94a3b8",
 }
