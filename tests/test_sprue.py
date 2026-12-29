@@ -1,10 +1,13 @@
+import hashlib
+import io
 import json
 import math
+import zipfile
 
 import numpy as np
 import pytest
 
-from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, setup, shapes, sides, waves
+from sprue import check, cli, feeds, gcode, laser, mesh, mill, printer, scene, setup, shapes, sides, strong, waves
 from sprue.stock import Stock
 
 N = 96
@@ -206,6 +209,32 @@ def test_the_command_line_answers_in_json_and_leaves_no_old_program(tmp_path, ca
     assert code == 0 and len(told["sides"]) == 2 and {p.name for p in out.glob("*.nc")} == {"cam.nc", "cam_underside.nc"} and len(told["replay"]) == 2
 
 
+def test_newer_printers_are_fetched_and_older_ones_are_not_used(tmp_path, capsys, monkeypatch):
+    def pack(orca, form=1):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("about.json", json.dumps({"orca": orca, "format": form}))
+            z.writestr("index.json", json.dumps([["Printer of tomorrow", "Maker"]]))
+        return out.getvalue()
+    there, clear = {}, lambda: (printer._newest.cache_clear(), printer._pack.cache_clear())
+    monkeypatch.setattr(printer, "FETCHED", tmp_path / "profiles.zip")
+    monkeypatch.setattr(cli, "_ask", lambda address: io.BytesIO(json.dumps({"assets": [{"name": "profiles.zip", "browser_download_url": "x", "digest": there["digest"]}]}).encode() if "api." in address else there["data"]))
+
+    def offer(data, digest=None):
+        there.update(data=data, digest="sha256:" + (digest or hashlib.sha256(data).hexdigest()))
+        clear()
+        return answer(capsys, "update")[1]
+    try:
+        told = offer(pack("v99.0.1"))
+        assert told["new"] and told["orca"] == "v99.0.1" and told["before"] > 1200 and printer.printers() == ["Printer of tomorrow"]
+        assert not answer(capsys, "update")[1]["new"]
+        assert "damaged" in offer(pack("v99.0.2"), "0" * 64)["why"] and "newer sprue" in offer(pack("v99.1.0", 2))["why"] and printer.printers() == ["Printer of tomorrow"]
+        assert offer(pack("v1.9.0"))["orca"] != "v1.9.0" and len(printer.printers()) > 1200  # the package came with newer ones
+    finally:
+        monkeypatch.undo()
+        clear()
+
+
 def test_waves_fill_an_overhang_from_its_shore():
     here, solid = [shapes.box((0, 0), (30, 20))], [shapes.box((0, 0), (10, 20))]
     lines, share = waves.fronts(shapes.minus(here, solid), solid, here, 0.35, 0.2)
@@ -270,6 +299,27 @@ def test_a_part_is_set_up_the_way_it_will_be_printed(tmp_path, capsys):
     assert side["part_mm"] == [14, 50, 60] and side["touches_plate_mm2"] == pytest.approx(50 * 14)
     crowd = answer(capsys, *words, "--copies", 99)[1]
     assert not crowd["fits"] and "99 copies" in crowd["why_not"]
+
+
+def test_a_lever_is_printed_lying_down(tmp_path, capsys):
+    # A beam held at one end: the stress in its middle section is that of the textbook, 6 F L / (b h²).
+    lever = mesh.box((0, 0, 0), (100, 10, 10))
+
+    def case(p):
+        end = p[:, 0] > 99.9
+        return np.outer(end / end.sum(), [0, 0, 1.0]), p[:, 0] < 0.1
+    assert np.percentile(abs(strong.stresses(lever, 4000, case)[:, 0]), 100) == pytest.approx(6 * 100 / 10**3, rel=0.2)
+    ups = np.array([[1.0, 0, 0], [0, 1, 0], [0, 0, 1]])
+    left = strong.kept(strong.stresses(lever), ups)
+    assert left[0] == pytest.approx(strong.BOND, abs=0.02) and (left[1:] > 0.95).all()
+    # It comes standing on its end, is laid down, and is half as long.
+    words = ("setup", stl(tmp_path / "part.stl", lever[..., [1, 2, 0]]), "--printer", "Bambu Lab P1S 0.4 nozzle", "--out", tmp_path, "--scale", 50)
+    assert answer(capsys, *words)[1]["strength_percent"] == 50
+    told = answer(capsys, *words, "--then", "strong")[1]
+    assert told["strength_percent"] > 95 and told["part_mm"][2] == 5 and max(told["part_mm"]) == 50 and mesh.volume(mesh.read(told["part"])) == pytest.approx(1250, rel=1e-4)
+    # As long as this it only fits standing, and then it stands.
+    tall = answer(capsys, *words[:-1], 248, "--then", "strong")[1]
+    assert tall["fits"] and not answer(capsys, *words, "--scale", 400, "--then", "strong")[1]["fits"]
 
 
 def test_the_need_for_support_is_the_formula():

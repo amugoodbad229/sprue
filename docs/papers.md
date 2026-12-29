@@ -10,6 +10,26 @@ The rule: a method goes in when its numbers hold up against others on the same t
 |---|---|---|---|
 | de Castro, Sacht, *Normal-field-based global orientation for support reduction in 3D printing*, J. Brazilian Computer Society 32:1 (2026), [10.5753/jbcs.2026.8759](https://doi.org/10.5753/jbcs.2026.8759) | On 9 shapes, against the way they were delivered: 41.9 % less support, 19.3 % less filament, 14.5 % less time. As good as computing the true support volume, and 17 to 177 times faster | computed, with PrusaSlicer | **In** (`setup --then best`, `print --orient`). Only organic shapes were tested, so we added a rule for flat faces and measured 13 mechanical parts too |
 
+### Strongest, not only easiest to print
+
+| Paper | What it shows | Proven | Decision |
+|---|---|---|---|
+| Liu, Shan, Mao, *Minimizing Delamination*, Manufacturing Letters 49 Suppl. (2026) 944–950 ([S2213846326001604](https://www.sciencedirect.com/science/article/pii/S2213846326001604)) | One stress analysis, and the layers go across the main pull. Dog bones carried 4.7 and 8.4 times as much as in other positions. A number says when the position hardly matters | machine, one shape, load known | **In, as the principle** (`--then strong`). The load is usually not known here, so we put 15 general ones in its place |
+| Mukras, Omar, review, Polymers 19:35 (2027), [mdpi 19/1/35](https://www.mdpi.com/2073-4360/19/1/35) | Upright against flat: PETG 51 % weaker, ABS 45 %, PLA 37 to 77 % | machine, many studies | **In**: the one number of the method, 0.5 |
+| Azcaray et al., PETG (2026), [mdpi 16/19/9401](https://www.mdpi.com/2076-3417/16/19/9401) | Pressing hardly cares about the position, pulling does most | machine | **In**: pressed layers count as whole |
+| Ulu et al. 2015, and Ulu's thesis, [arXiv 1811.00548](https://arxiv.org/abs/1811.00548) (sections read) | Compare positions by the weakest place in the part | computed and machine | **In, as the principle**; historical baseline |
+| Umetani, Schmidt, *Cross-sectional structural analysis* (2013) | From the shape alone, by bending of cross-sections: 0.4 to 3.7 kgf | machine | **Out.** Autodesk holds a patent on it, US 10,239,258, until 2037. sprue does not cut parts into cross-sections |
+| Zhou, Panetta, Zorin, *Worst-case structural analysis* (2013) | The weakest place under any load, from the ways a part vibrates | computed and machine | **Out.** Patent application US 2015/0278414, granted, until 2036. sprue does not use vibrations |
+
+## 3D printing: supports
+
+| Paper | What it shows | Proven | Decision |
+|---|---|---|---|
+| Boaventura et al., *Influence of support structures parameters on surface quality in FDM parts*, Matéria (2025) | The gap decides. 0.2 mm: comes off easily, Ra about 9 µm. No gap: bad. One or two closed layers under the part help. The pattern hardly matters | machine, 54 parts of PLA | **In.** Most makers' settings are like this already; where there is no gap, sprue sets 0.2 mm |
+| Andersons, Sanchez, Vaneker (2026), below | No support at all under level overhangs | machine, PLA | **In** (`--waves`) |
+
+As the pattern hardly matters for the surface, we chose it by plastic and time: [METHOD.md 2.4](../METHOD.md#24-supports).
+
 ## 3D printing: strength
 
 | Paper | What it shows | Proven | Decision |
@@ -46,6 +66,6 @@ The rule: a method goes in when its numbers hold up against others on the same t
 
 ## Only the abstract
 
-Nothing was decided from these. They are the next to read: Bacciaglia 2024 ([10.1007/s00170-024-14039-z](https://doi.org/10.1007/s00170-024-14039-z)), Montalti 2026 ([10.1007/s00170-026-19258-0](https://doi.org/10.1007/s00170-026-19258-0)), Xu 2024 on interlocking layers, El-Sherbiny 2025 on stitching in Z, Held 2025 on trochoidal milling, and arXiv [2406.03966](https://arxiv.org/abs/2406.03966), [2609.39738](https://arxiv.org/abs/2609.39738), [2603.03504](https://arxiv.org/abs/2603.03504).
+Nothing was decided from these. They are the next to read: Omede', Festa, Grande 2026 on orientation ([10.1080/00207543.2026.2647003](https://doi.org/10.1080/00207543.2026.2647003)), Prasad 2025 on tree supports (ASME IMECE-India), Chaudhary 2026, a review of supports ([10.1007/s00170-026-18633-1](https://doi.org/10.1007/s00170-026-18633-1)), Bacciaglia 2024 ([10.1007/s00170-024-14039-z](https://doi.org/10.1007/s00170-024-14039-z)), Montalti 2026 ([10.1007/s00170-026-19258-0](https://doi.org/10.1007/s00170-026-19258-0)), Xu 2024 on interlocking layers, El-Sherbiny 2025 on stitching in Z, Held 2025 on trochoidal milling, and arXiv [2406.03966](https://arxiv.org/abs/2406.03966), [2609.39738](https://arxiv.org/abs/2609.39738), [2603.03504](https://arxiv.org/abs/2603.03504).
 
 Know a better one? [How to add a method](../METHOD.md#7-how-to-add-a-method).

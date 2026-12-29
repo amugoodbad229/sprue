@@ -20,9 +20,30 @@ PLATES = ["", "Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PE
 QUALITY = {"draft": 0.28, "normal": 0.20, "fine": 0.12}  # layer height for a 0.4 mm nozzle
 
 
+FETCHED = Path(__file__).parents[2] / "profiles.zip"  # newer presets than the ones in the package, from `sprue update`
+
+
+def about(path):
+    """What a pack of presets says about itself, or nothing when it cannot be read or is of a later kind."""
+    try:
+        with zipfile.ZipFile(path) as pack:
+            told = json.loads(pack.read("about.json"))
+            return told if told["format"] == 1 and json.loads(pack.read("index.json")) else None
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        return None
+
+
+@functools.cache
+def _newest():
+    """The fetched presets, unless the package came with newer ones."""
+    own = resources.files(__package__).joinpath("data/profiles.zip")
+    age = lambda path: [int(n) for n in re.findall(r"\d+", (about(path) or {}).get("orca", ""))]
+    return FETCHED if age(FETCHED) > age(own) else own
+
+
 @functools.cache
 def _pack(name):
-    with resources.files(__package__).joinpath("data/profiles.zip").open("rb") as file, zipfile.ZipFile(file) as pack:
+    with zipfile.ZipFile(_newest()) as pack:
         return json.loads(pack.read(f"{name}.json"))
 
 
@@ -196,6 +217,13 @@ def slice(parts, out, presets, copies=1, supports=None, changes=None, zone=None)
             raise Refused("This slicing engine is too old for --strong. Fetch the new one with: sprue engine")
         moves = np.fromfile(folder / "m.bin", "<f4").reshape(-1, 10)
         return answer, json.loads((folder / "s.json").read_text("utf-8")), moves
+
+
+def supports(process):
+    """Settings for supports that cost little and come off well. Measurements and paper: METHOD.md 2.4."""
+    gap = float(process.get("support_top_z_distance") or 0)
+    # Without a gap the support melts into the part (Boaventura 2025); a few makers ship that for a second plastic that dissolves.
+    return {"support_type": "normal(auto)", "support_style": "snug"} | ({} if gap >= 0.1 else {"support_top_z_distance": 0.2})
 
 
 def strong(tris, boxes, turn, process):

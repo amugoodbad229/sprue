@@ -116,15 +116,17 @@ def cnc(a):
 
 
 def print_(a):
-    from . import mesh, printer, replay, setup, waves
+    from . import mesh, printer, replay, setup, strong, waves
     parts, turns = [_solid(p) for p in a.part], [np.eye(3)] * len(a.part)
-    if a.orient:
-        turns = [setup.best(tris) for tris in parts]
+    if a.orient or a.orient_strong:
+        turns = [setup.strongest(tris, strong.remembered(tris)) if a.orient_strong else setup.best(tris) for tris in parts]
         parts = [tris @ turn.T for tris, turn in zip(parts, turns)]
     presets = printer.choose(a.printer, a.material, a.quality, a.plate)
     for tris in parts:
         printer.fits(tris, presets["machine"])
     changes = dict(c.split("=", 1) for c in a.set or [])
+    if a.supports == "on":
+        changes = printer.supports(presets["process"]) | changes
     if a.smooth_top:
         changes = {"zaa_enabled": 1, **changes}
     if a.waves:
@@ -138,7 +140,7 @@ def print_(a):
         zone = printer.strong(parts[0], np.array(a.strong).reshape(-1, 2, 3), turns[0], {**presets["process"], **changes})
         about["strong"] = {"infill_percent": zone[1], "elsewhere_percent": zone[2]}
     draft, files = a.out / "print.gcode.part", a.part
-    if a.orient:
+    if a.orient or a.orient_strong:
         files = [a.out / f"print_turned_{k + 1}.stl" for k in range(len(parts))]
         for file, tris in zip(files, parts):
             mesh.write(file, tris)
@@ -152,7 +154,7 @@ def print_(a):
         found = printer.check(parts, a.copies, moves, answer["features"])
         replay.printed(a.out / "print.glb", "3D print", moves, answer["features"], presets["machine"])
     finally:
-        for file in (draft, *(files if a.orient else ())):
+        for file in (draft, *(files if files is not a.part else ())):
             file.unlink(missing_ok=True)
     about |= {
         "machine": "printer", "engine": answer["engine"], "printer": presets["machine"]["name"], "process": presets["process"]["name"], "filament": presets["filament"]["name"], "plate": presets["process"]["curr_bed_type"],
@@ -166,7 +168,9 @@ def setup_(a):
     from . import mesh, printer, setup
     tris = _solid(a.part)
     presets = printer.choose(a.printer, a.material, a.quality, a.plate)
-    whole, facts = setup.show(tris, presets, a.copies, a.turn, a.then, a.face_down, a.out / "print_setup.glb")
+    if not 1 <= a.scale <= 10000:
+        raise Refused("--scale is a percentage between 1 and 10000.")
+    whole, facts = setup.show(tris, presets, a.copies, a.turn, a.then, a.face_down, a.out / "print_setup.glb", a.scale / 100)
     mesh.write(a.out / "print_setup.stl", whole)
     return {"ok": True, **facts, "part": str(a.out / "print_setup.stl"), "preview": str(a.out / "print_setup.glb")}
 
@@ -199,21 +203,49 @@ def printers(a):
     return {"ok": True, "count": len(names), "printers": names if a.all else names[:200]}
 
 
+def _ask(address):
+    import urllib.request
+    return urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "sprue"}), timeout=60)
+
+
+def _fetched(asset):
+    with _ask(asset["browser_download_url"]) as got:
+        data = got.read()
+    if "sha256:" + hashlib.sha256(data).hexdigest() != asset["digest"]:
+        raise Refused("The download was damaged on its way. Try again.")
+    return data
+
+
+def update(a):
+    """Fetches the printer settings of the newest OrcaSlicer when there are newer ones. Who makes them: docs/UPDATES.md."""
+    from . import printer
+    before = len(printer.printers())
+    with _ask("https://api.github.com/repos/amugoodbad229/sprue/releases/tags/printers") as told:
+        pack = next(f for f in json.load(told)["assets"] if f["name"] == "profiles.zip")
+    has = printer.FETCHED
+    new = not has.is_file() or "sha256:" + hashlib.sha256(has.read_bytes()).hexdigest() != pack["digest"]
+    if new:
+        draft = has.with_suffix(".part")
+        draft.write_bytes(_fetched(pack))
+        if not printer.about(draft):
+            draft.unlink()
+            raise Refused("The new printer settings need a newer sprue.")
+        draft.replace(has)  # in one step: a print that is being set up reads the old file or the new one
+        printer._newest.cache_clear()
+        printer._pack.cache_clear()
+    return {"ok": True, "orca": printer.about(printer._newest())["orca"], "new": new, "printers": len(printer.printers()), "before": before}
+
+
 def engine(a):
     """Fetches ovslice for this system next to the package. OpenVertical does this by itself."""
     import platform
-    import urllib.request
     here = {("win32", "AMD64"): "win32-x64", ("linux", "x86_64"): "linux-x64", ("darwin", "arm64"): "darwin-arm64"}.get((sys.platform, platform.machine()))
     if not here:
         raise Refused("There is no slicing engine for this kind of computer yet. CNC and laser jobs work without it.")
     from . import printer
-    ask = lambda address: urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "sprue"}), timeout=60)
-    with ask("https://api.github.com/repos/amugoodbad229/sprue/releases/latest") as told:
+    with _ask("https://api.github.com/repos/amugoodbad229/sprue/releases/latest") as told:
         pack = next(f for f in json.load(told)["assets"] if f["name"] == f"sprue-{here}.zip")
-    with ask(pack["browser_download_url"]) as got:
-        data = got.read()
-    if "sha256:" + hashlib.sha256(data).hexdigest() != pack["digest"]:
-        raise Refused("The download was damaged on its way. Try again.")
+    data = _fetched(pack)
     root = Path(__file__).parents[2]
     folder = root / "ovslice"
     with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -230,11 +262,13 @@ def main(words=None):
 
     p = kinds.add_parser("print", help="STL to G-code for a 3D printer, with OrcaSlicer's engine")
     p.add_argument("part", nargs="+", type=Path)
-    p.add_argument("--supports", choices=("auto", "on", "off"), default="auto", help="auto keeps what the printer's settings say")
+    p.add_argument("--supports", choices=("auto", "on", "off"), default="auto", help="on: under what hangs too flat, close round it; auto: what the printer's settings say, for most of them none")
     p.add_argument("--waves", action="store_true", help="print level overhangs in the air, line by line, instead of on supports (new method, proven with PLA)")
     p.add_argument("--smooth-top", action="store_true", help="follow gently curved tops with the nozzle instead of leaving steps")
     p.add_argument("--copies", type=int, default=1)
-    p.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
+    act = p.add_mutually_exclusive_group()
+    act.add_argument("--orient", action="store_true", help="turn the part so that it needs the least support")
+    act.add_argument("--orient-strong", action="store_true", help="turn the part so that its layers come apart least easily")
     p.add_argument("--strong", type=float, nargs=6, action="append", metavar=("X", "Y", "Z", "X2", "Y2", "Z2"), help="a box in the part, by two corners in the mm of its file, that gets twice the infill: put it where a stress analysis shows the highest stress")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="any OrcaSlicer process setting, such as sparse_infill_density=30%%")
     p.set_defaults(run=print_)
@@ -242,9 +276,10 @@ def main(words=None):
     p = kinds.add_parser("setup", help="shows a part on the bed of a printer before it is sliced, and turns it")
     p.add_argument("part", type=Path)
     p.add_argument("--copies", type=int, default=1)
+    p.add_argument("--scale", type=float, default=100, help="size of the print in percent of the part")
     p.add_argument("--turn", type=float, nargs=9, default=(1, 0, 0, 0, 1, 0, 0, 0, 1), metavar="M", help="how the part is turned already: `turn` of the last answer")
     act = p.add_mutually_exclusive_group()
-    act.add_argument("--then", choices=("best", "x", "y", "z"), help="best: the way up that needs the least support; x, y, z: a quarter turn about that axis")
+    act.add_argument("--then", choices=("strong", "best", "x", "y", "z"), help="strong: the way up in which the layers come apart least easily; best: the way up that needs the least support; x, y, z: a quarter turn about that axis")
     act.add_argument("--face-down", type=float, nargs=3, metavar=("X", "Y", "Z"), help="put the face at this point of the preview on the bed, mm with z up from the middle of the bed")
     p.set_defaults(run=setup_)
     for name in ("print", "setup"):
@@ -289,6 +324,7 @@ def main(words=None):
     p.add_argument("words", nargs="*")
     p.add_argument("--all", action="store_true", help="all of them, not the first 200")
     p.set_defaults(run=printers)
+    kinds.add_parser("update", help="fetches the settings of the newest printers").set_defaults(run=update)
     kinds.add_parser("engine", help="fetches the slicing engine").set_defaults(run=engine)
 
     for name in ("print", "setup", "cnc", "laser"):

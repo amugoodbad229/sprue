@@ -21,6 +21,7 @@ Three rules hold everywhere.
 | `mesh.py`, `shapes.py` | Triangles, sections, flat outlines: grow, cut, join |
 | `printer.py`, `engine/` | Finds the settings of a printer and runs the engine |
 | `setup.py` | The part on the bed, before slicing |
+| `strong.py` | In which position a part is strongest |
 | `waves.py` | Overhangs in the air |
 | `mill.py`, `feeds.py` | Tool paths and feeds for the mill |
 | `sides.py` | From which sides a part is milled |
@@ -106,11 +107,50 @@ Without the minimum this is a cubic form of $d$. We add the faces up once into i
 
 Against our earlier rule, which only tried flat faces, that is 31 % less in the median. On 13 mechanical parts it was never worse in support; one flange saves 58 % of its support but takes 7 min longer.
 
-The result is a proposal: it knows nothing about where the part has to be strong. `--then x`, `y`, `z` and `--face-down` change it.
+**The strongest way up** (`--then strong`, also `print --orient-strong`).
+
+Layers hold on to each other about half as well as the plastic holds inside a layer (Mukras and Omar 2027). So a part breaks between layers first, and a hook that is printed standing breaks where one that lies down does not. Liu, Shan and Mao (2026) compute the stress for a known load and lay the layers along the main pull. We rarely know the load, so we ask for all of them:
+
+1. The part is cut into about 1,500 equal blocks. Each has 8 corners and three extra modes so that it can bend.
+2. 15 loads act on it, none of which moves it as a whole: 3 that stretch, 3 that shear, 6 that bend, 3 that twist. All have the same size. One solver finds all 15 answers together.
+3. At every point, and for a direction $d$ that looks up, the stress $\sigma$ pulls on the layers with $n = \max(0, d \cdot \sigma d)$ and shifts them with $\tau = |\sigma d - (d \cdot \sigma d)\, d|$. Pressed layers do not come apart. The point is loaded to $\max(\sigma_1, \sqrt{n^2 + \tau^2} / 0.5)$, with $\sigma_1$ the highest pull in any direction.
+4. The highest of these decides (as a mean of the 10th power, so that one odd point does not). Compared with a part without layers, that is the **share of its strength the part keeps**, `strength_percent`: 100 is as good as solid plastic, 50 is the worst.
+
+The part stands on one of its large flat faces, in a position the printer has room for. Among those within a twentieth of the best, the one that needs the least support wins.
+
+*Checked:* bending stress in a beam within 7 % of the textbook for 800 to 4,000 blocks. *Measured* with `scripts/strength.py`, which clamps and pushes parts and computes the strength for that very load. 100 is the best any flat face gives:
+
+| | 8 parts as they are used (hook, bracket, lever, …) | 162 loads by chance on 27 parts |
+|---|---|---|
+| Any way up | | 83 |
+| Least support | 74 | 83 |
+| **Strongest** | **89** | **89** |
+| Best one could choose for all loads | | 93 |
+
+So it helps most for hooks and brackets, and little for lumps. All of this is computed, nothing was broken yet. It cannot know the load: a box whose wall is pushed outwards, or a handle, may want another position. If you know where the part is pulled, lay the layers along that.
+
+Every result is a proposal. `--then x`, `y`, `z` and `--face-down` change it.
 
 **Copies.** They stand in rows, 5 mm apart, in the arrangement that fills the bed most evenly. All of them are written as one STL. The engine centres one object on the bed, so the print lies where the preview shows it: within 0.01 mm on a Prusa MK4S and an Anycubic Predator. On the Bambu Lab P1S the program is 2 mm off in Y, which is the nozzle offset in Bambu's own preset.
 
-### 2.4 More infill where the stress is (`--strong`)
+### 2.4 Supports
+
+With `--supports on` they grow only under what hangs too flat, by the angle in the printer's own settings.
+
+> J. Boaventura et al., *Influence of support structures parameters on surface quality in FDM parts*, Matéria (2025). 54 parts of PLA.
+
+What counts for the surface is the gap between support and part: 0.2 mm comes off easily, no gap is bad. The pattern hardly matters. So sprue keeps the gap of the maker (of 763 standard settings, 10 have none; they get 0.2 mm) and chooses the pattern by plastic and time. On 20 parts, in their strongest position, on a Bambu Lab P1S with PLA:
+
+| Supports | Plastic for them | Time for them |
+|---|---|---|
+| **Snug** (close round the overhang) | **20.9 g** | **54 min** |
+| Tree | 24.8 g | 88 min |
+| Hybrid tree | 25.7 g | 90 min |
+| Grid | 36.0 g | 79 min |
+
+Snug was the fastest or level on every part but one, where it took 6 seconds longer. It is always used, unless `--set support_type=...` says otherwise.
+
+### 2.5 More infill where the stress is (`--strong`)
 
 > Noor, *Stress-Guided Localized Infill Variation for Improving the Mechanical Efficiency of FDM-Printed L-Bracket Structures*, Polymers (2026). [doi:10.3390/polym18192321](https://doi.org/10.3390/polym18192321)
 

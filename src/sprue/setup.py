@@ -3,10 +3,13 @@ import math
 
 import numpy as np
 
-from . import mesh, printer, scene as sc
+from . import mesh, printer, scene as sc, strong
 from .replay import rgb
 
 GAP = 5.0  # mm between copies
+_k = np.arange(2000) + 0.5
+_z, _a = 1 - _k / 1000, np.pi * (1 + 5 ** 0.5) * _k
+BALL = np.stack([np.sqrt(1 - _z * _z) * np.cos(_a), np.sqrt(1 - _z * _z) * np.sin(_a), _z], 1)  # directions spread evenly
 TURNS = {"x": [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "y": [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], "z": [[0, -1, 0], [1, 0, 0], [0, 0, 1]]}
 
 
@@ -129,15 +132,34 @@ def need(tris):
     return ask
 
 
+def _feet(tris):
+    """(directions of the large flat faces, how much stands on the bed with each of them down)."""
+    n, size = mesh.normals(tris)
+    _, group = np.unique(np.round(n, 2), axis=0, return_inverse=True)
+    group = group.ravel()
+    order = np.argsort(-np.bincount(group, size), kind="stable")[:80]
+    ways = np.stack([np.bincount(group, size * n[:, k]) for k in range(3)], 1)[order]
+    ways = np.concatenate([[[0, 0, -1.0]], ways[np.linalg.norm(ways, axis=1) > 1e-9]])
+    ways /= np.linalg.norm(ways, axis=1)[:, None]
+    return ways, np.array([size[(n @ way > 0.9999) & ((tris @ way).max() - tris.mean(1) @ way < 0.05)].sum() for way in ways])
+
+
+def strongest(tris, stress, fits=lambda turn: True):
+    """The turn in which the part keeps the most of its strength. Of those within a twentieth of that, the one that needs the least support."""
+    ways, foot = _feet(tris)
+    good = (foot > 1) & (foot >= 0.05 * foot.max())
+    ups = -ways[good] if good.any() else BALL[::5]  # a part without a flat face stands on supports, so any way up will do
+    left, ask = strong.kept(stress, ups), need(tris)(ups)
+    order = np.lexsort((ask, -np.where(left > 0.95 * left.max(), left.max(), left)))
+    turns = [_down(-ups[k]) for k in order]
+    return next((t for t in turns if fits(t)), turns[0])
+
+
 def best(tris):
     """The turn that needs the least support: on a flat face when one is within a tenth of the least, the largest of those, and else free."""
-    n, size = mesh.normals(tris)
     ask = need(tris)
-    k = np.arange(2000) + 0.5  # spread evenly over the ball
-    z, turn = 1 - k / 1000, np.pi * (1 + 5 ** 0.5) * k
-    free = np.stack([np.sqrt(1 - z * z) * np.cos(turn), np.sqrt(1 - z * z) * np.sin(turn), z], 1)
-    told = ask(free)
-    up, least, step = free[told.argmin()], told.min(), 0.05
+    told = ask(BALL)
+    up, least, step = BALL[told.argmin()], told.min(), 0.05
     while step > 0.002:  # and on from the best of them
         side = np.linalg.svd(up[None])[2][1:]
         a = np.arange(8) * np.pi / 4
@@ -148,13 +170,7 @@ def best(tris):
             up, least = near[told.argmin()], told.min()
         else:
             step /= 2
-    _, group = np.unique(np.round(n, 2), axis=0, return_inverse=True)
-    group = group.ravel()
-    order = np.argsort(-np.bincount(group, size), kind="stable")[:80]
-    ways = np.stack([np.bincount(group, size * n[:, k]) for k in range(3)], 1)[order]
-    ways = np.concatenate([[[0, 0, -1.0]], ways[np.linalg.norm(ways, axis=1) > 1e-9]])
-    ways /= np.linalg.norm(ways, axis=1)[:, None]
-    foot = np.array([size[(n @ way > 0.9999) & ((tris @ way).max() - tris.mean(1) @ way < 0.05)].sum() for way in ways])
+    ways, foot = _feet(tris)
     told = ask(-ways)
     good = np.flatnonzero((told <= 1.1 * min(least, told.min())) & (foot > 1) & (foot >= 0.05 * foot.max()))
     return _down(ways[max(good, key=lambda i: round(foot[i], 1))] if len(good) else -up)
@@ -189,7 +205,7 @@ def lay(tris, copies, outline, kept=None):
     return spots, not bad
 
 
-def show(tris, presets, copies, turn, then, face, film_path):
+def show(tris, presets, copies, turn, then, face, film_path, scale=1.0):
     """Draws the scene and returns (the triangles as they lie on the bed, facts)."""
     machine, process = presets["machine"], presets["process"]
     outline, kept, high = bed(machine)
@@ -200,6 +216,8 @@ def show(tris, presets, copies, turn, then, face, film_path):
         out = tris @ turn.T
         low, top = out.min((0, 1)), out.max((0, 1))
         return out - [(low[0] + top[0]) / 2, (low[1] + top[1]) / 2, low[2]]
+    stress = strong.remembered(tris)  # the size of a part does not change where it is weak
+    tris = tris * scale
     turn = np.array(turn, float).reshape(3, 3)
     if abs(turn @ turn.T - np.eye(3)).max() > 1e-3 or np.linalg.det(turn) < 0:
         raise mesh.Refused("--turn is not a rotation.")
@@ -208,6 +226,8 @@ def show(tris, presets, copies, turn, then, face, film_path):
         spots, _ = lay(part, copies, outline, kept)
         whole = np.concatenate([part + [*(s - origin), 0] for s in spots])
         turn = _down(mesh.normals(whole)[0][touched(whole, np.array(face, float))]) @ turn
+    elif then == "strong":
+        turn = strongest(tris, stress, lambda t: not np.ptp(stand(t)[..., 2]) > high > 0 and lay(stand(t), 1, outline, kept)[1])
     elif then == "best":
         turn = best(tris)
     elif then:
@@ -238,6 +258,6 @@ def show(tris, presets, copies, turn, then, face, film_path):
     return whole, {
         "printer": machine["name"], "bed_mm": [*(round(float(v), 1) for v in np.ptp(outline, axis=0)), high], "plate": process["curr_bed_type"], "plates": printer.PLATES[1:],
         "process": process["name"], "layer_mm": float(first("layer_height")), "infill_percent": float(first("sparse_infill_density").rstrip("%")), "filament": presets["filament"]["name"], "materials": printer.materials(machine["name"]),
-        "part_mm": [round(float(v), 2) for v in size], "copies": copies, "turn": [round(float(v), 9) for v in turn.ravel()], "fits": why is None, "why_not": why,
+        "part_mm": [round(float(v), 2) for v in size], "scale_percent": round(100 * scale, 2), "strength_percent": round(100 * float(strong.kept(stress, turn[2])[0])), "copies": copies, "turn": [round(float(v), 9) for v in turn.ravel()], "fits": why is None, "why_not": why,
         "overhang_mm2": round(float(area[hanging(part, steep)].sum()), 1), "touches_plate_mm2": round(float(area[(n[:, 2] < -0.9999) & (part[..., 2].max(1) < 0.05)].sum()), 1),
     }

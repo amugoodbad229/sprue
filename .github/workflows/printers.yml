@@ -1,0 +1,58 @@
+# Every day: are there printers in a new OrcaSlicer that sprue does not know yet? What to do when this fails: docs/UPDATES.md
+name: printers
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency: printers
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+jobs:
+  update:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep the clock running
+        run: gh workflow enable printers.yml  # GitHub stops it after 60 days without a commit
+      - uses: actions/checkout@v7
+      - id: orca
+        name: Is there something new?
+        run: |
+          tag=$(gh api repos/OrcaSlicer/OrcaSlicer/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9.]+$ ]]
+          has=$(gh release view printers --json name --jq .name || true)
+          echo "OrcaSlicer $tag; published: $has"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [ "$has" = "Printers of OrcaSlicer $tag" ] || echo "new=yes" >> "$GITHUB_OUTPUT"
+      - if: steps.orca.outputs.new
+        uses: actions/checkout@v7
+        with:
+          repository: OrcaSlicer/OrcaSlicer
+          ref: ${{ steps.orca.outputs.tag }}
+          path: orca
+          sparse-checkout: resources/profiles
+      - if: steps.orca.outputs.new
+        uses: astral-sh/setup-uv@v7
+      - if: steps.orca.outputs.new
+        name: Pack them and slice with them
+        run: |
+          uv sync --frozen
+          uv run --frozen sprue engine
+          uv run --frozen python scripts/profiles.py orca/resources/profiles "${{ steps.orca.outputs.tag }}" profiles.zip
+          gh release download printers -p profiles.zip -D old || { mkdir -p old; cp src/sprue/data/profiles.zip old/; }
+          uv run --frozen python scripts/check_profiles.py profiles.zip old/profiles.zip | tee told.txt
+      - if: steps.orca.outputs.new
+        name: Publish
+        run: |
+          { echo "Fetched by \`sprue update\`. Not a version of the program: that is under Latest."; echo; cat told.txt; } > notes.md
+          # A prerelease never becomes "latest", which is where the program itself is looked for.
+          gh release create printers --prerelease --latest=false --title "Printers" --notes "" || true
+          gh release upload printers profiles.zip --clobber
+          gh release edit printers --prerelease --title "Printers of OrcaSlicer ${{ steps.orca.outputs.tag }}" --notes-file notes.md
