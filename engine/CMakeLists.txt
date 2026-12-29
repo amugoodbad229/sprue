@@ -19,9 +19,9 @@ include(${ORCA_DIR}/version.inc)
 list(APPEND CMAKE_MODULE_PATH ${ORCA_DIR}/cmake/modules)
 
 # The importers that need OpenCASCADE, OpenCV, Assimp and Draco give way to the files in lean/, which refuse those formats.
-set(_lib ${ORCA_DIR}/src/libslic3r)
-file(COPY lean/Format DESTINATION ${_lib})
-file(READ ${_lib}/CMakeLists.txt _text)
+set(LIBSLIC3R_DIR ${ORCA_DIR}/src/libslic3r)
+file(COPY lean/Format DESTINATION ${LIBSLIC3R_DIR})
+file(READ ${LIBSLIC3R_DIR}/CMakeLists.txt _text)
 foreach (_gone IN ITEMS
         "find_package(OpenCV REQUIRED core)" "find_package(assimp REQUIRED)" "find_package(OpenCASCADE REQUIRED)" "find_package(Draco REQUIRED)"
         "        opencv_world\n" "        assimp::assimp\n" "        \${OCCT_LIBS}\n" "        draco::draco\n" "        OpenSSL::Crypto\n"
@@ -29,7 +29,7 @@ foreach (_gone IN ITEMS
     string(REPLACE "${_gone}" "" _text "${_text}")
 endforeach ()
 string(REPLACE "if (WIN32)\n    # OCCT installs" "if (FALSE)\n    # OCCT installs" _text "${_text}")
-file(WRITE ${_lib}/CMakeLists.txt "${_text}")
+file(WRITE ${LIBSLIC3R_DIR}/CMakeLists.txt "${_text}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,7 +89,7 @@ endif ()
 foreach (_name IN ITEMS agg ankerl earcut fast_float nanosvg nlohmann stb_dxt Shiny admesh clipper2 glu-libtess libigl libnest2d mcut miniz qhull qoi semver)
     add_subdirectory(${ORCA_DIR}/deps_src/${_name} deps_src/${_name})
 endforeach ()
-add_subdirectory(${_lib} libslic3r)
+add_subdirectory(${LIBSLIC3R_DIR} libslic3r)
 
 add_executable(ovslice main.cpp)
 target_link_libraries(ovslice PRIVATE libslic3r nlohmann_json boost_libs cereal::cereal TBB::tbb Threads::Threads)
