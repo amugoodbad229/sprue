@@ -149,7 +149,7 @@ def printed(path, title, moves, features, bed=None):
     film.part("Build plate", sc.slab((*(low - origin[:2] - margin), -2.0), (*(high - origin[:2] + margin), 0.0)), film.material(rgb("#23272e"), 0.9))
     head = film.node({"name": "Print head"})
     film.part("Nozzle", sc.lathe([(0, 0), (0.45, 0), (3.2, 3.6), (3.2, 5), (0, 5)]), film.material(rgb("#d6a24a"), 0.3, 0.2), parent=head)
-    film.part("Heater block", sc.slab((-8, -6, 5), (8, 6, 15)), film.material(rgb("#aab2bd"), 0.4, 0.2), parent=head)
+    film.part("Heater block", sc.slab((-4, -3, 5), (4, 3, 10)), film.material(rgb("#aab2bd"), 0.4, 0.2), parent=head)
     film.move(head, t, spot[pick])
     times, told = sc.signals(clock, length, [("Machine time (min)", spent / 60), ("Layer", m[:, 9]), ("Speed (mm/s)", m[:, 5])])
     film.write(path, title, times, told, seconds=round(whole))
