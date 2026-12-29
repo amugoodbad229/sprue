@@ -17,6 +17,7 @@ from .mesh import Refused
 
 LIBRARY = "OrcaFilamentLibrary"  # filaments every maker builds on
 PLATES = ["", "Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Textured Cool Plate", "Supertack Plate"]  # numbered like this in some presets
+HEAT = {"High Temp Plate": "hot", "Textured PEI Plate": "textured", "Engineering Plate": "eng", "Cool Plate": "cool", "Textured Cool Plate": "textured_cool", "Supertack Plate": "supertack"}  # what its temperature is called
 QUALITY = {"draft": 0.28, "normal": 0.20, "fine": 0.12}  # layer height for a 0.4 mm nozzle
 
 
@@ -117,6 +118,15 @@ def _plate(machine):
     return "Cool Plate" if not own and machine.get("printer_model") in ("Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E") else "High Temp Plate"
 
 
+def plates(machine, filament):
+    """The plates this printer can have and this filament sticks to, the usual one first. As in OrcaSlicer: most printers have one plate, and a bed temperature of 0 marks a plate that does not suit."""
+    usual = _plate(machine)
+    if not str(machine.get("printer_model")).startswith("Bambu Lab") and machine.get("support_multi_bed_types") != "1":
+        return [usual]
+    suits = [plate for plate, key in HEAT.items() if float((_names(filament.get(f"{key}_plate_temp")) or ["0"])[0]) > 0]
+    return sorted(suits, key=lambda plate: plate != usual) or [usual]
+
+
 def choose(printer, material="PLA", quality="normal", plate=None):
     """(machine, process, filament) presets for a printer by name, each complete."""
     found = next(((n, m) for n, m in _pack("index") if n.lower() == printer.lower()), None)
@@ -145,7 +155,10 @@ def choose(printer, material="PLA", quality="normal", plate=None):
         raise Refused(f"{name} has no settings for {material}. It has: {', '.join(kinds)}.")
     usual = _names(machine.get("default_filament_profile"))
     filament = next((n for n in usual if n in same), None) or min(same, key=lambda n: (n not in _pack(maker)["filament"], "generic" not in n.lower(), len(n), n))
-    return {k: {**v, "name": n} for k, n, v in (("machine", name, machine), ("process", process, {**processes[process], "curr_bed_type": plate or _plate(machine)}), ("filament", filament, filaments[filament]))}
+    suits = plates(machine, filaments[filament])
+    if plate and plate not in suits:
+        raise Refused(f"The {plate} is not for {material} on the {name}. Take: {', '.join(suits)}.")
+    return {k: {**v, "name": n} for k, n, v in (("machine", name, machine), ("process", process, {**processes[process], "curr_bed_type": plate or suits[0]}), ("filament", filament, filaments[filament]))}
 
 
 def materials(name):

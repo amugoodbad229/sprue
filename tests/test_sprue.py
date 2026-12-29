@@ -199,6 +199,17 @@ def answer(capsys, *words):
     return code, json.loads(capsys.readouterr().out)
 
 
+def test_only_plates_that_suit_the_filament_are_offered():
+    def of(name, material):
+        told = printer.choose(name, material)
+        return printer.plates(told["machine"], told["filament"]), told["process"]["curr_bed_type"]
+    assert of("Creality Ender-3 V3 0.4 nozzle", "PETG") == (["High Temp Plate", "Textured PEI Plate", "Cool Plate"], "High Temp Plate")
+    assert of("Bambu Lab X1 Carbon 0.4 nozzle", "ABS")[1] == "High Temp Plate" and of("Bambu Lab X1 Carbon 0.4 nozzle", "PLA")[1] == "Cool Plate"
+    assert len(of("Anycubic Predator 0.4 nozzle", "PLA")[0]) == 1
+    with pytest.raises(printer.Refused, match="not for PETG"):
+        printer.choose("Creality Ender-3 V3 0.4 nozzle", "PETG", plate="Engineering Plate")
+
+
 def test_the_command_line_answers_in_json_and_leaves_no_old_program(tmp_path, capsys):
     part, out = stl(tmp_path / "part.stl", PLATE), tmp_path / "out"
     code, told = answer(capsys, "laser", part, "--material", "plywood", "--out", out)

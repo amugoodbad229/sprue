@@ -167,7 +167,9 @@ def setup_(a):
     """The part as it will stand on the printer. The STL it writes is what `print` takes afterwards, without --orient or --copies."""
     from . import mesh, printer, setup
     tris = _solid(a.part)
-    presets = printer.choose(a.printer, a.material, a.quality, a.plate)
+    presets = printer.choose(a.printer, a.material, a.quality)
+    if a.plate in printer.plates(presets["machine"], presets["filament"]):  # chosen for another material perhaps
+        presets["process"]["curr_bed_type"] = a.plate
     if not 1 <= a.scale <= 10000:
         raise Refused("--scale is a percentage between 1 and 10000.")
     whole, facts = setup.show(tris, presets, a.copies, a.turn, a.then, a.face_down, a.out / "print_setup.glb", a.scale / 100)
