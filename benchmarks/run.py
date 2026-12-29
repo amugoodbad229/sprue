@@ -1,17 +1,20 @@
-"""Repeats the measurements in METHOD.md: uv run --with matplotlib python benchmarks/run.py [folder with the wave G-code]
+"""Repeats the measurements in METHOD.md: uv run python benchmarks/run.py [folder with the wave G-code] [folder with meshes]
 
 The G-code of the wave paper is open data (CC BY 4.0): https://doi.org/10.17632/xhw8xkjyc2 - the files "wave easy", "wave medium" and
 "wave hard" from its folder G-code. Without it that part is left out; without the slicing engine the dome is.
+The meshes for the best way up are those of de Castro and Sacht (MIT): https://github.com/carloselcastro/overhang-bench, folder meshes.
 """
 import re
 import struct
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
-from sprue import feeds, mesh, printer, shapes as sh, waves
+from sprue import check, feeds, laser, mesh, mill, printer, setup, shapes as sh, sides, waves
 
 FEED = np.array([100, 200, 300, 400, 500, 600.0])  # mm/min
 WIDTH = np.array([0.2, 0.4, 0.6, 0.8, 1.0, 1.2])  # mm
@@ -102,11 +105,83 @@ def dome(name="Bambu Lab A1 mini 0.4 nozzle", ball=100.0, wide=25.0, foot=5.0, n
             print(f"dome, {label}: {1000 * abs(off - off.mean()).mean():.0f} um mean error of the surface, {told['summary']['time'] / 60:.1f} min")
 
 
+def nest():
+    """How many copies the first 300 x 200 mm sheet holds."""
+    a = np.arange(64) * np.pi / 32
+    for name, loop in {"L bracket 60 x 60 x 15": [(0, 0), (60, 0), (60, 15), (15, 15), (15, 60), (0, 60)], "triangle 50 x 40": [(0, 0), (50, 0), (0, 40)],
+                       "T 50 x 50 x 12": [(19, 0), (31, 0), (31, 38), (50, 38), (50, 50), (0, 50), (0, 38), (19, 38)], "disc 30": 15 * np.c_[np.cos(a), np.sin(a)]}.items():
+        with tempfile.TemporaryDirectory() as folder:
+            file, begun = Path(folder) / "part.svg", time.time()
+            points = " ".join(f"{x:.4f},{y:.4f}" for x, y in np.asarray(loop, float) + 20)
+            file.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><polygon points="{points}"/></svg>')
+            sheets, _ = laser.plan([file], "plywood", 3, sheet=(300, 200), copies=60)
+            used = sum(map(mesh.area, sheets[0][1]))
+            print(f"nesting, {name}: {used / abs(mesh.area(np.asarray(loop, float))):.0f} on the first sheet, {used / 600:.0f} % of it, {time.time() - begun:.1f} s")
+
+
+def every_side():
+    """The share of the surface finished within 0.1 mm on a block with grooves in its top and its right side."""
+    x, z = (0, 10, 20, 32, 40), (0, 8, 16, 22, 30)
+    faces = np.concatenate([mesh.box((x[i], 0, z[k]), (x[i + 1], 70, z[k + 1])) for i in range(4) for k in range(4) if (i, k) not in ((1, 3), (3, 1))]).reshape(-1, 6, 3)
+    _, which, count = np.unique(faces.min(1) + faces.max(1), axis=0, return_inverse=True, return_counts=True)
+    tris = faces[count[which.ravel()] == 1].reshape(-1, 3, 3)
+    tools = dict(zip(("rough", "finish", "ball"), mill.sizes(tris)))
+    block, top, _ = mill.plan(tris, **tools)
+    done = [(sides.UP["top"], block.move, top)]
+    block, back, _ = mill.plan(tris * (1, -1, -1), above=6, below=0, only_top=True, **tools)
+    ways = {"from above": done, "from both sides": [*done, (sides.UP["underside"], block.move, back)]}
+    turn, names, _ = sides.choose(tris, tools["rough"], tools["finish"])
+    part, done = tris @ turn.T, []
+    left, slab = sides.stock(part, tools["rough"] + 2, 6)
+    for name in names:
+        block, jobs, _ = mill.plan(part @ sides.UP[name].T, **tools, **sides.setup(name, left, slab))
+        _, states, _, _, cell = check.run(block, jobs)
+        left.cuts.append((sides.UP[name], block.move, states[-1], cell))
+        done.append((sides.UP[name], block.move, jobs))
+    for how, setups in ways.items():
+        print(f"milling {how}: {100 * sides.finished(tris, setups):.1f} % of the surface within 0.1 mm")
+    print(f"milling with {', '.join(names)} up: {100 * sides.finished(part, done):.1f} % of the surface within 0.1 mm")
+
+
+def _mesh(file):
+    rows = [line.split() for line in file.read_text().splitlines() if line.strip() and line[0] != "#"]
+    if file.suffix == ".off":
+        n, m = map(int, rows[1][:2])
+        points, faces = [r[:3] for r in rows[2:2 + n]], [[int(v) for v in r[1:1 + int(r[0])]] for r in rows[2 + n:2 + n + m]]
+    else:
+        points, faces = [r[1:4] for r in rows if r[0] == "v"], [[int(v.split("/")[0]) - 1 for v in r[1:]] for r in rows if r[0] == "f"]
+    tris = np.array(points, float)[[(f[0], f[i], f[i + 1]) for f in faces for i in range(1, len(f) - 1)]]
+    tris = (tris - tris.min((0, 1))) * 60 / np.ptp(tris, axis=(0, 1)).max()
+    tris = tris if mesh.volume(tris) > 0 else tris[:, ::-1]
+    return tris[mesh.normals(tris)[1] > 1e-9]
+
+
+def way_up(folder, name="Prusa MK4S 0.4 nozzle"):
+    """Support plastic of the authors' meshes, 60 mm large, as they were delivered and the best way up."""
+    files = [f for f in sorted(Path(folder).iterdir()) if f.suffix in (".off", ".obj")]
+
+    def support(job):
+        tris, tag = job
+        with tempfile.TemporaryDirectory() as room:
+            part = Path(room) / "part.stl"
+            mesh.write(part, tris)
+            told = printer.slice([part], Path(room) / "x.gcode", printer.choose(name), supports=True)[1]["summary"]
+        return tag, sum(v["volume"] for k, v in told["features"].items() if k.startswith("Support")) / 1000, told["time"] / 60
+    jobs = [(tris, (f.stem, k)) for f in files for tris in [_mesh(f)] for k, tris in enumerate((tris, tris @ setup.best(tris).T))]
+    with ThreadPoolExecutor(4) as pool:
+        told = {tag: rest for tag, *rest in pool.map(support, jobs)}
+    for f in files:
+        (was, long), (now, short) = told[f.stem, 0], told[f.stem, 1]
+        print(f"way up, {f.stem}: support {was:.2f} -> {now:.2f} cm3, print {long:.0f} -> {short:.0f} min")
+
+
 if __name__ == "__main__":
     force()
-    if len(sys.argv) > 1:
-        authors(sys.argv[1])
+    nest()
+    every_side()
     try:
+        for folder in sys.argv[1:]:
+            (way_up if any(Path(folder).glob("*.off")) else authors)(folder)
         dome()
     except mesh.Refused as why:
-        print(f"dome: {why}")
+        print(f"left out: {why}")

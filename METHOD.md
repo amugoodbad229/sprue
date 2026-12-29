@@ -1,6 +1,6 @@
 # How sprue works
 
-This document describes every step from a part to a machine program: what is computed, why, how it is checked, and which published work it comes from. The numbers can be repeated with [`benchmarks/run.py`](benchmarks/run.py). Nothing here has been tried on a physical machine by us yet; where a method was proven on one by its authors, that is said.
+This document describes every step from a part to a machine program: what is computed, why, how it is checked, and which published work it comes from. What we read and why a method went in or stayed out is in [docs/papers.md](docs/papers.md). The numbers can be repeated with [`benchmarks/run.py`](benchmarks/run.py). Nothing here has been tried on a physical machine by us yet; where a method was proven on one by its authors, that is said.
 
 ## 1. The whole way
 
@@ -23,6 +23,7 @@ Three rules hold everywhere.
 | `setup.py` | The part on the bed, before slicing |
 | `waves.py` | Overhangs in the air |
 | `mill.py`, `feeds.py` | Tool paths and feeds for the mill |
+| `sides.py` | From which sides a part is milled |
 | `laser.py` | Laser cutting and nesting |
 | `gcode.py` | Writes programs and reads them back |
 | `check.py`, `stock.py` | Runs a program on a block of material in the computer |
@@ -84,17 +85,44 @@ On a dome of 100 mm radius the mean error of the surface falls from 109 µm to 2
 
 **The bed.** Outline, height and the rectangle the printer keeps free come from the preset of the printer. The outline is a rectangle for most and a polygon for round beds. The grid has a line every 10 mm, a stronger one every 50 mm.
 
-**The best way up.** Every flat face, the 80 largest at most, is tried as the foot. For each, the area steeper than the preset's support angle is multiplied by its height above the bed, which is the room the supports would fill. The way with the least wins; between ways that differ by less than 5 % of the part's volume, the larger foot wins. Ways with a foot under 5 % of the largest one are left out.
+**The best way up** (also `print --orient`).
 
-Supports are counted down to the bed, also where the part itself is in between, so a part with a deep hollow can be judged worse than it is. The result is a proposal: `--then x`, `y`, `z` and `--face-down` change it.
+> C. E. L. de Castro, A. Sacht, *Normal-field-based global orientation for support reduction in 3D printing*, Journal of the Brazilian Computer Society 32:1 (2026). [doi:10.5753/jbcs.2026.8759](https://doi.org/10.5753/jbcs.2026.8759)
 
-> Trying every flat face is the idea of Schranz's *Tweaker* (2016), a historical baseline. Its fitted weights are left out.
+Every face $f$ with area $A_f$, normal $n_f$ and middle $b_f$ counts with how level it is and how high it lies over the lowest point of the part, for the direction $d$ that looks up:
+
+$$E(d) = \sum_f A_f \, (n_f \cdot d)^2 \left( b_f \cdot d - \min_v v \cdot d \right)$$
+
+Without the minimum this is a cubic form of $d$. We add the faces up once into its coefficients and can then ask for any number of directions: 2,000 spread over the ball, then on from the best one in ever smaller steps. A part of 266,000 triangles takes 5 s.
+
+*What we added.* The authors tested organic shapes. A machine part should stand on a flat face, so the 80 largest flat faces are asked too, and the largest one within 10 % of the least wins. Only when there is none does the part stand free.
+
+*Measured* with sprue's own engine, Prusa MK4S, PLA, on the authors' meshes at 60 mm:
+
+| | arm | bunny | camel | cow | knight | max | horse |
+|---|---|---|---|---|---|---|---|
+| Support as delivered, cm³ | 0.57 | 5.62 | 2.49 | 1.75 | 1.62 | 2.37 | 1.63 |
+| Best way up, cm³ | 0.19 | 2.68 | 1.72 | 0.60 | 1.38 | 0.63 | 0.60 |
+
+Against our earlier rule, which only tried flat faces, that is 31 % less in the median. On 13 mechanical parts it was never worse in support; one flange saves 58 % of its support but takes 7 min longer.
+
+The result is a proposal: it knows nothing about where the part has to be strong. `--then x`, `y`, `z` and `--face-down` change it.
 
 **Copies.** They stand in rows, 5 mm apart, in the arrangement that fills the bed most evenly. All of them are written as one STL. The engine centres one object on the bed, so the print lies where the preview shows it: within 0.01 mm on a Prusa MK4S and an Anycubic Predator. On the Bambu Lab P1S the program is 2 mm off in Y, which is the nozzle offset in Bambu's own preset.
 
+### 2.4 More infill where the stress is (`--strong`)
+
+> Noor, *Stress-Guided Localized Infill Variation for Improving the Mechanical Efficiency of FDM-Printed L-Bracket Structures*, Polymers (2026). [doi:10.3390/polym18192321](https://doi.org/10.3390/polym18192321)
+
+`--strong X Y Z X2 Y2 Z2` names a box in the part, in the coordinates of its file. Inside it the infill is twice as dense, at most 50 %. The box should hold the place of the highest stress; OpenVertical's stress analysis tells where that is. The engine gets the box as a modifier body, as Wade, Beck and MacCurdy do it ([arXiv 2607.25326](https://arxiv.org/abs/2607.25326)).
+
+The author broke 80 brackets of PLA. With 30 % in the stressed 15 % of the volume and 15 % elsewhere they carried 53 % more, for 13 % more printing time. From 30 to 50 % it was 13 % more. Going to 70 % at once did worse, which is why sprue only doubles.
+
+**Limits.** One shape, one plastic, one steady load. A test here checks that the infill doubles inside the box and stays as it was outside; the strength of your part is not checked.
+
 ## 3. CNC milling
 
-Three axes, from one side or both. The part stands in a block; zero is the front left corner on its top.
+Three axes, from one side, from both, or from every side the part needs. The part stands in a block; zero is the front left corner on its top.
 
 **Order of work**
 1. *Clear the bulk* with a flat tool. At every depth the cut starts where material is already gone and grows outwards by 0.3 tool diameters at a time, using the same operation as the waves above. A closed pocket is entered on a 3° spiral.
@@ -132,11 +160,53 @@ This check also found a weakness in our own order of work: finishing floors befo
 
 ### 3.2 Checks
 
-The program is read back and run on the grid. A job is refused when the tool would cut deeper into the part than the tolerance (0.05 mm), or when a fast move would meet material. Reported besides: what is left standing, and recesses no tool can reach from above.
+The program is read back and run on the grid. A job is refused when the tool would cut deeper into the part than the tolerance (0.05 mm), or when a fast move would meet material. Reported besides: what is left standing, how far every tool has to stick out of its holder, and recesses no tool can reach.
+
+### 3.3 Every side a part needs (`--every-side`)
+
+> Savrasov et al., *MillBill: A Machining Agent with Geometric Feedback* (2026), section 3.2. [arXiv 2611.22565](https://arxiv.org/abs/2611.22565)
+
+A pocket in the side of a part is out of reach from above, and turning the part over does not help. What counts is not what can be *seen* from a side but what a tool **in its holder** can *reach*.
+
+**Choosing the sides.** The space around the part is cut into small cubes. From each of the six directions sprue computes how low the clearing and the finishing tool get at every point, with the width of the tool and a holder of 34 mm (a common ER20 collet nut) that stays off the part. Mills stick out 5 times their diameter and drills 10 times. Round holes count as reached by a drill. The best side goes first. After it and the underside, the side that reaches most of the rest is added, until nothing more is gained.
+
+**Order and clamping.** The part grows out of a slab of the block (`--base`, 6 mm). First the top. Then the sides that are needed: the slab holds the part and is its zero corner. Last the underside, which takes the slab away.
+
+**Only what is left.** Each side is planned on the material the sides before it left, read from their simulation. Paths through air are dropped, and so are walls that are finished already. Where the holder of the small tool would touch the part, the large one, which sticks out further, finishes the wall.
+
+**Measured:** the share of the surface with less than 0.1 mm left on it, tested against every move of the finished programs. The first two columns assume tools of any length.
+
+| Part | From above | Both sides | Every side needed | Sides | Machine time, both → every |
+|---|---|---|---|---|---|
+| Bearing block | 50.9 % | 64.6 % | 97.4 % | 3 | 102 → 84 min |
+| Block, drilled crosswise | 63.4 % | 80.5 % | 99.1 % | 4 | 60 → 49 min |
+| Block with side pockets | 61.0 % | 80.8 % | 97.5 % | 4 | 74 → 60 min |
+| L bracket | 76.0 % | 97.5 % | 98.2 % | 5 | 136 → 121 min |
+| Clevis | 76.5 % | 87.3 % | 96.8 % | 4 | 74 → 57 min |
+| T-slot block | 62.0 % | 80.0 % | 90.4 % | 4 | 50 → 42 min |
+| Coat hook | 84.3 % | 97.3 % | 97.6 % | 3 | 503 → 332 min |
+
+What is missing are sharp inner corners, which a round tool cannot make, and in the T-slot block the undercuts, which need a T-slot cutter; sprue says so. The authors report 66.4 % from above and 97.0 % with chosen sides on 100 other parts, which are not published.
+
+**What we added to the published method:** the width of the tool, drills, the slab with its order of clamping, and the longer tool for deep walls.
+
+**Limits.** Whether the clamp holds is not checked: the forces on a part that stands on 6 mm of material are for the person at the machine to judge. A deep hole is drilled from one end only.
 
 ## 4. Laser cutting
 
-Outlines from SVG, DXF or a flat STL are moved outwards by half the width of the cut, inner ones first. Copies are nested on the sheet by [raygeo](https://pypi.org/project/raygeo/). The check rebuilds the piece that falls out and compares it with the drawing; more than 0.05 mm away is refused. So are PVC and other materials that give off harmful fumes.
+Outlines from SVG, DXF or a flat STL are moved outwards by half the width of the cut, inner ones first. Within a part the cuts inside come before the ones around them, so nothing is cut that has already fallen out. The check rebuilds the piece that falls out and compares it with the drawing; more than 0.05 mm away is refused. So are PVC and other materials that give off harmful fumes.
+
+**Parts on a sheet.**
+
+> E. Fornlund, *Dunnock, an open-source nesting engine for sheet metal* (2026). [arXiv 2612.29492](https://arxiv.org/abs/2612.29492)
+
+Several drawings and any number of copies share the sheets; what does not fit goes on a further one, with a program of its own. Small parts may lie in the holes of large ones. Dunnock places them, and sprue tests every pair for overlap afterwards.
+
+*Measured* on a sheet of 300 × 200 mm, copies on the first sheet, against the nesting sprue had before:
+
+| L bracket 60 × 60 × 15 | triangle 50 × 40 | T 50 × 50 × 12 | disc 30 |
+|---|---|---|---|
+| 15 → 25 | 24 → 48 | 16 → 32 | 50 → 55 |
 
 ## 5. The film
 
@@ -147,14 +217,14 @@ Every job is written as one GLB file: the part, every kind of path as its own pi
 In the order we expect to do it. Ideas and pull requests are welcome.
 
 - **Paths along the stress.** Lines that follow the load make a part stiffer for the same weight: about 10 % in Guidetti, Balta, Lygeros, *Swarm-Based Trajectory Generation and Optimization for Stress-Aligned 3D Printing*, IEEE Access (2025). OpenVertical already computes the stress.
-- **The best way to clamp a part**, found by testing directions instead of asking.
+- **Clamping**: whether the clamp holds against the cutting forces, which are known already.
 - **More colours and materials.**
 - **4 and 5 axes.**
 - **Metal printing.** Machines that weld wire or melt powder are getting cheaper. Paths along walls, overhangs that carry themselves and feed control carry over; heat does not. It needs a model of how a part warms up and warps, and a machine to test on. That is future work, and nothing in sprue should be used for it today.
 
 ## 7. How to add a method
 
-1. Choose published work with numbers in it, and say where it was proven.
+1. Read several papers on the same task from beginning to end, compare them, and write down in [docs/papers.md](docs/papers.md) what goes in, what stays out and why. Choose work with numbers in it, and say where it was proven.
 2. Put it in a file of its own, with the paper and its DOI at the top and the settings with their origin.
 3. Compare it with the authors' numbers in `benchmarks/run.py`.
 4. Add a test, and a check of the finished file that refuses the job when the method fails.

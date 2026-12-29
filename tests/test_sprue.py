@@ -197,9 +197,9 @@ def test_the_command_line_answers_in_json_and_leaves_no_old_program(tmp_path, ca
     code, told = answer(capsys, "laser", part, "--material", "plywood", "--out", out)
     assert code == 0 and told["thickness_mm"] == 3 and len(told["program"][0]["sha256"]) == 64 and (out / "laser.glb").read_bytes()[:4] == b"glTF"
     code, told = answer(capsys, "laser", part, "--material", "pvc", "--out", out)
-    assert code == 1 and "chlorine" in told["why"] and not list(out.glob("*.nc"))
+    assert code == 1 and "chlorine" in told["why"] and not list(out.glob("laser*"))
     code, told = answer(capsys, "cnc", stl(tmp_path / "pocket.stl", POCKET), "--both-sides", "--controller", "iso", "--out", out)
-    assert code == 0 and len(told["sides"]) == 2 and {p.name for p in out.glob("*.nc")} == {"cam.nc", "cam_back.nc"} and len(told["replay"]) == 2
+    assert code == 0 and len(told["sides"]) == 2 and {p.name for p in out.glob("*.nc")} == {"cam.nc", "cam_underside.nc"} and len(told["replay"]) == 2
 
 
 def test_waves_fill_an_overhang_from_its_shore():
@@ -237,6 +237,8 @@ def test_a_box_gets_twice_the_infill_and_the_rest_keeps_its_own(tmp_path, capsys
     words = ["print", part, "--printer", "Prusa MK4S 0.4 nozzle", "--out", tmp_path / "out"]
     assert answer(capsys, *words)[0] == 0
     code, told = answer(capsys, *words, "--strong", 40, -1, -1, 61, 31, 21)
+    if "too old" in told.get("why", ""):
+        pytest.skip(told["why"])
     assert code == 0 and told["strong"] == {"infill_percent": 30, "elsewhere_percent": 15}
     long = []
     for moves, features in kept:

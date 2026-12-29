@@ -31,11 +31,12 @@ def _release(folder, name, files, about):
 
 
 def _clear(folder, name):
-    """Takes the program of an earlier run away: after a refusal nothing old may look like the answer."""
+    """Takes the program and the films of an earlier run away: after a refusal nothing old may look like the answer."""
     told = folder / f"{name}.json"
     if told.is_file():
-        for one in json.loads(told.read_text("utf-8")).get("program", []):
-            (folder / Path(one["file"].replace("\\", "/")).name).unlink(missing_ok=True)
+        old = json.loads(told.read_text("utf-8"))
+        for file in [one["file"] for one in old.get("program", [])] + old.get("replay", []):
+            (folder / Path(file.replace("\\", "/")).name).unlink(missing_ok=True)
         told.unlink()
 
 
@@ -57,7 +58,7 @@ def cnc(a):
     sides = [("cam", tris, dict(below=a.base))]
     if a.both_sides:
         turned = tris * (1, -1, -1)  # turned over about the x axis
-        sides.append(("cam_back", turned, dict(above=a.base, below=0.0, only_top=True)))
+        sides.append(("cam_underside", turned, dict(above=a.base, below=0.0, only_top=True)))
     tools = dict(zip(("rough", "finish", "ball"), mill.sizes(tris, a.rough, a.finish, a.ball)))
     if a.every_side:
         turn, names, lost = ways.choose(tris, tools["rough"], tools["finish"])
@@ -92,7 +93,7 @@ def cnc(a):
             done.append((ways.UP[side], block.move, jobs))
             for key in ("left_on_part_mm", "left_on_part_share", "left_on_part_mm3"):  # one side alone does not finish the part
                 told.pop(key)
-        replay.mill(film, "CNC" if name == "cam" else "CNC, other side" if a.both_sides else f"CNC, {side}", block, jobs, a.material, under=(block.tris, a.base) if name in ("cam_back", "cam_underside") else None)
+        replay.mill(film, "CNC" if name == "cam" else f"CNC, {name[4:]}", block, jobs, a.material, under=(block.tris, a.base) if name == "cam_underside" else None)
         files |= texts
         films.append(str(film))
         about["sides"].append({

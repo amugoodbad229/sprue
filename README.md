@@ -8,8 +8,8 @@ An open slicer for 3D printers, CNC mills and laser cutters. It turns a finished
 | Job | From | To | How |
 |---|---|---|---|
 | 3D print | STL | G-code for 1,248 printers | OrcaSlicer's engine and settings, without its window |
-| CNC mill or router, 3 axes, one or both sides | STL | G-code for GRBL, or one file with tool changes | OpenCAMLib, raygeo and our own planner |
-| Laser cutter | flat STL, SVG or DXF | G-code for GRBL lasers | raygeo, with the width of the cut taken off and copies nested |
+| CNC mill or router, 3 axes, from every side a part needs | STL | G-code for GRBL, or one file with tool changes | OpenCAMLib, raygeo and our own planner |
+| Laser cutter | flat STL, SVG or DXF | G-code for GRBL lasers | raygeo, with the width of the cut taken off; Dunnock lays the parts on the sheets |
 
 Every command prints one JSON object, so a person or an agent can use it. It writes the machine program, a `.json` with what was checked and the sha256 of every file, and a `.glb` film that plays in OpenVertical.
 
@@ -21,8 +21,8 @@ uv run sprue printers p1s                 # what is my printer called?
 uv run sprue setup part.stl --printer "Bambu Lab P1S 0.4 nozzle" --then best --out job    # look first: turned, on the bed
 uv run sprue print part.stl --printer "Bambu Lab P1S 0.4 nozzle" --material PLA --out job
 uv run sprue print arm.stl --printer "Bambu Lab A1 mini 0.4 nozzle" --waves --out job
-uv run sprue cnc part.stl --material aluminium --both-sides --out job
-uv run sprue laser plate.svg --material plywood --thickness 3 --copies 3 --out job
+uv run sprue cnc part.stl --material aluminium --every-side --out job
+uv run sprue laser plate.svg lid.svg --material plywood --thickness 3 --copies 3 --out job
 ```
 
 ## Look before you slice
@@ -33,15 +33,27 @@ uv run sprue laser plate.svg --material plywood --thickness 3 --copies 3 --out j
 
 `sprue setup` puts the part on the bed of the chosen printer, in its true size and shape with a line every 10 mm. `--then best` finds the way up that needs the least support, `--then x`, `y` or `z` gives a quarter turn, `--face-down X Y Z` puts a face on the bed, and `--copies` fills it. What would need support is orange, seen from below. The `print_setup.stl` it writes is printed exactly where the preview shows it.
 
+## Mill what a tool really reaches
+
+![A block in four positions: top, front, right side and underside up, each with the tool paths of that side](docs/sides.png)
+
+*`cnc --every-side` on a block with pockets in its top, front and right side. The slab under the part holds it until the last side takes it away.*
+
 ## Built from published methods
+
+For each job we read several papers from beginning to end and compared them. [What we read, and why it went in or stayed out](docs/papers.md).
 
 | What | Option | Result | Source |
 |---|---|---|---|
 | Level overhangs without supports | `print --waves` | 24 % less plastic and 28 % more time than with supports on the authors' demonstrator; lines within 0.014 mm (median) of theirs | [Andersons et al., 2026](https://doi.org/10.1016/j.addlet.2026.100392) |
 | Curved tops without steps | `print --smooth-top` | mean error of a dome 109 → 23 µm for 5 % more time | OrcaSlicer's engine; [Inria, 2025](https://hal.science/hal-05466215) |
+| Milling from the sides a tool in its holder reaches | `cnc --every-side` | 97.5 % of the surface finished instead of 63 % from above and 81 % from both sides (median of 7 parts) | [Savrasov et al., 2026](https://arxiv.org/abs/2611.22565) |
+| The way up that needs the least support | `setup --then best`, `print --orient` | 15 to 73 % less support than as delivered, on 7 public shapes | [de Castro, Sacht, 2026](https://doi.org/10.5753/jbcs.2026.8759) |
+| More infill where the stress is | `print --strong` | 53 % more load for 13 % more time in the author's 80 broken brackets; not tested by us | [Noor, 2026](https://doi.org/10.3390/polym18192321) |
+| Parts packed on a sheet | `laser` | 10 to 100 % more parts on the first sheet than before | [Fornlund, 2026](https://arxiv.org/abs/2612.29492) |
 | Feed that follows the cutting force | `cnc`, always on | highest load 1.8 → 1.0 times normal, clearing 15 to 23 % faster | [Zeng et al., 2025](https://doi.org/10.1016/j.cjme.2025.100102) |
 
-These numbers are calculated from the finished programs, not measured on a machine. [METHOD.md](METHOD.md) explains every step, the formulas, the limits and what comes next, and `benchmarks/run.py` repeats the measurements.
+Except for the brackets, these numbers are calculated from the finished programs, not measured on a machine. [METHOD.md](METHOD.md) explains every step, the formulas, the limits and what comes next, and `benchmarks/run.py` repeats the measurements.
 
 ## What is checked before a file is released
 

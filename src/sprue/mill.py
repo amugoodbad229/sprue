@@ -414,7 +414,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
     for spec, _, title in ways:
         job, wide = Program(title, spec), spec["diameter"]
         for z, _ in mesh.flats(block.tris):
-            if z < bottom - 1e-6:
+            if z < bottom - 1e-6 or z > -1e-6:  # nothing is above the block
                 continue
             n = block.normals[:, 2] > 0.99999
             flat = sh.union(block.tris[n & (abs(block.tris[:, 0, 2] - z) < 2e-3)][..., :2])
