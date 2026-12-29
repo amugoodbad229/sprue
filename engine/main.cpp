@@ -4,6 +4,12 @@
 //
 // The three JSON files are complete presets: every value they inherit is already filled in.
 // It prints one JSON object. The exit code is 0 for a good slice, 1 when the engine refused, 2 for wrong arguments.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#define NANOSVG_IMPLEMENTATION  // the engine only declares its SVG reader
+#include <nanosvg/nanosvg.h>
 #include <libslic3r/libslic3r.h>
 #include <libslic3r/ExtrusionEntity.hpp>
 #include <libslic3r/GCode/GCodeProcessor.hpp>

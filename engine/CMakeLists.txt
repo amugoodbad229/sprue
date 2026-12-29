@@ -103,7 +103,7 @@ endforeach ()
 add_subdirectory(${LIBSLIC3R_DIR} libslic3r)
 
 add_executable(ovslice main.cpp)
-target_link_libraries(ovslice PRIVATE libslic3r nlohmann_json boost_libs cereal::cereal TBB::tbb Threads::Threads)
+target_link_libraries(ovslice PRIVATE libslic3r nanosvg nlohmann_json boost_libs cereal::cereal TBB::tbb Threads::Threads)
 if (UNIX)
     add_custom_command(TARGET ovslice POST_BUILD COMMAND ${CMAKE_STRIP} $<TARGET_FILE:ovslice>)
 endif ()
