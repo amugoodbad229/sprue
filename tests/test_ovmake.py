@@ -148,4 +148,5 @@ def test_a_print_is_as_large_as_the_part(tmp_path, capsys, monkeypatch):
     assert code == 0, told
     assert told["footprint_error_mm"] < 0.3 and told["printed_height_mm"] == pytest.approx(12, abs=0.21) and (tmp_path / "print.glb").is_file()
     text = (tmp_path / "print.gcode").read_text("utf-8")
+    assert told["statistics"]["time"] > 0 and len(json.dumps(told)) < 6000  # an agent reads all of it
     assert told["plate"] == "High Temp Plate" and "\nM140 S60" in text and "\nM104 " in text
