@@ -6,6 +6,7 @@ if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
 endif ()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "")
 project(ovslice C CXX)
+set(CMAKE_FIND_FRAMEWORK LAST)  # Mac: the static libraries, not a png.framework that nobody else has
 if (APPLE)
     enable_language(OBJCXX)
 endif ()

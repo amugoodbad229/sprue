@@ -282,12 +282,23 @@ def curved(block, spec, floor, height, pitch=0.2):
         runs += [line[a:b] for a, b in zip(edges[::2], edges[1::2]) if b - a > 1]
     if not runs:
         return []
-    z, _ = drop(surface(block.tris), cutter(spec), np.concatenate(runs), floor)
-    out, at = [], 0
-    for run in runs:
-        out.append(np.c_[run, z[at:at + len(run)]])
-        at += len(run)
-    return out
+    surf, cut = surface(block.tris), cutter(spec)
+    xy, own = np.concatenate(runs), np.repeat(np.arange(len(runs)), list(map(len, runs)))
+    path = np.c_[xy, drop(surf, cut, xy, floor)[0]]
+    unsure = np.r_[own[1:] == own[:-1], False]  # the way from this point to the next
+    for _ in range(5):  # halve every step that is not straight on the part
+        at = np.flatnonzero(unsure)
+        if not len(at):
+            break
+        middle = (path[at] + path[at + 1]) / 2
+        z, _ = drop(surf, cut, middle[:, :2], floor)
+        bent = abs(z - middle[:, 2]) > 0.005
+        at, middle = at[bent], np.c_[middle[bent, :2], z[bent]]
+        path, own = np.insert(path, at + 1, middle, axis=0), np.insert(own, at + 1, own[at])
+        unsure = np.zeros(len(path), bool)
+        fresh = at + 1 + np.arange(len(at))
+        unsure[fresh] = unsure[fresh - 1] = True
+    return np.split(path, np.flatnonzero(np.diff(own)) + 1)
 
 
 def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, below=6.0, rough=None, finish=None, ball=None, leave=0.3, scallop=0.01, only_top=False):

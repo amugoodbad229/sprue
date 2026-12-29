@@ -175,6 +175,27 @@ def lathe(profile, n=48):
     return np.concatenate(points), np.concatenate(normals), np.concatenate(faces)
 
 
+def solid(tris, crease=30.0):
+    """A part from its triangles: round faces smooth, edges sharper than `crease` degrees sharp."""
+    corners = np.asarray(tris, float).reshape(-1, 3)
+    face = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    size = np.linalg.norm(face, axis=1)
+    keep = size > 1e-9
+    corners, face = corners.reshape(-1, 3, 3)[keep].reshape(-1, 3), np.repeat(face[keep], 3, 0)
+    unit = face / np.linalg.norm(face, axis=1)[:, None]
+    _, spot, times = np.unique(np.round(corners * 1e4).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(spot, kind="stable")
+    begin = np.cumsum(times) - times
+    # Every corner with every corner at the same place.
+    many = times[spot]
+    a = np.repeat(np.arange(len(corners)), many)
+    b = order[np.repeat(begin[spot], many) + np.arange(len(a)) - np.repeat(np.cumsum(many) - many, many)]
+    near = (unit[a] * unit[b]).sum(1) > math.cos(math.radians(crease))
+    soft = np.stack([np.bincount(a[near], face[b[near], k], len(corners)) for k in range(3)], 1)
+    soft /= np.linalg.norm(soft, axis=1)[:, None]
+    return corners, soft, np.arange(len(corners)).reshape(-1, 3)
+
+
 def slab(low, high):
     """An upright box as a mesh."""
     low, high = np.asarray(low, float), np.asarray(high, float)

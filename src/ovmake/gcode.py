@@ -27,7 +27,9 @@ def _moves(rows):
         words = [w for w, k in (("G0" if feed == 0 else "G1", 0),) if now[0] != w]
         here = [_n(v) for v in row[:3]]
         moved = [f"{axis}{v}" for axis, v, was in zip("XYZ", here, now[1:4]) if v != was]
-        if len(row) > 4 and feed and now[5] != (power := _n(row[4])):
+        if len(row) > 4:  # a laser has no height, and its light is off on the way
+            moved = [m for m in moved if m[0] != "Z"]
+        if len(row) > 4 and (moved or not out) and now[5] != (power := _n(row[4] if feed else 0)):
             moved.append(f"S{power}")
             now[5] = power
         if not moved:
@@ -67,6 +69,14 @@ def mill(jobs, flavour, name):
         else:
             files[f"{name}_{i}_{re.sub('[^a-z0-9.]+', '_', tool['name'].lower())}.nc"] = "\n".join([*body, "M5", "M30", ""])
     return files or {f"{name}.nc": "\n".join([*whole, "M5", "G49", "M30", ""])}
+
+
+def laser(jobs, name):
+    """One file for a GRBL laser. M4 follows the speed with the light and goes dark when the head stands still."""
+    body = [f"({_plain(name)})", "G21 G90 G17", "G94", "G54", "M4 S0"]
+    for title, rows in jobs:
+        body += [f"({_plain(title)})", *_moves(rows)]
+    return "\n".join([*body, "M5 S0", "G0 X0 Y0", "M30", ""])
 
 
 def read(text, step=0.02):
@@ -186,6 +196,24 @@ def lean(rows):
     return rows[keep]
 
 
+def _same(got, want):
+    off = float(np.abs(got - want).max()) if len(want) else 0.0
+    if off > 0.005:
+        raise Refused(f"The finished file is {off:.3f} mm away from the plan. Nothing was released.")
+    return off
+
+
+def prove_laser(text, jobs):
+    """Reads a laser file again: (its rows, largest difference from the plan in mm)."""
+    want = np.round(np.concatenate([np.asarray(rows, float) for _, rows in jobs]), 3)
+    got = np.asarray(read(text)[0][1], float)[1:-1]  # without where the head stood and its way home
+    keep = np.r_[True, (np.diff(want[:, :2], axis=0) != 0).any(1)]
+    want = want[keep]
+    if len(got) != len(want) or (np.abs(got[:, 3:] - want[:, 3:]) > 1e-3).any():
+        raise Refused("The finished file does not match the plan. Nothing was released.")
+    return got, _same(got[:, :2], want[:, :2])
+
+
 def prove(files, jobs):
     """Reads the finished files again and compares every move with the plan; returns the largest difference in mm."""
     want = lean(np.concatenate([np.asarray(job.rows, float)[:, :4] for job in jobs]))
@@ -199,5 +227,5 @@ def prove(files, jobs):
         raise Refused(f"The finished file has {len(got)} moves and the plan {len(want)}. Nothing was released.")
     if (np.sign(got[:, 3]) != np.sign(want[:, 3])).any():
         raise Refused("A cutting move and a rapid move were mixed up in the finished file. Nothing was released.")
-    return float(np.abs(got[:, :3] - want[:, :3]).max())
+    return _same(got[:, :3], want[:, :3])
 

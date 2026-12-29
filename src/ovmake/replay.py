@@ -43,8 +43,10 @@ def _mill_tool(spec, sink=0.0):
     return sc.lathe([*tip, (r, tall)]), sc.lathe([(0, tall), (grip, tall), (grip * 1.25, tall + 6), (grip * 1.25, tall + 22), (0, tall + 22)])
 
 
-def mill(path, title, block, jobs, material, frames=24):
-    """The block while it is cut. Every operation is a path of its own, and the block is drawn `frames` times on the way."""
+def mill(path, title, block, jobs, material, frames=24, under=None):
+    """The block while it is cut. Every operation is a path of its own, and the block is drawn `frames` times on the way.
+
+    under: the part itself with the slab on it that held it, as (its triangles in the block, thickness of the slab)."""
     film = sc.Scene()
     rows = [np.asarray(job.rows, float) for job in jobs]
     seconds = []
@@ -58,7 +60,10 @@ def mill(path, title, block, jobs, material, frames=24):
 
     look, rough, metal = STOCK[material]
     skin = film.material(rgb(look), rough, metal)
-    stuff = Stock(block.size, max(0.3, math.sqrt(block.size[0] * block.size[1] / 32_000)))
+    size = np.array([*block.size[:2], under[1]]) if under else block.size
+    if under:
+        film.part("Part", sc.solid(under[0]), skin)
+    stuff = Stock(size, max(0.3, math.sqrt(block.size[0] * block.size[1] / 32_000)))
     shots = [(0.0, stuff.mesh())]
     for r, clock, job in zip(rows, clocks, jobs):
         n = max(1, round(frames * (clock[-1] - clock[0]) / length))
@@ -67,6 +72,8 @@ def mill(path, title, block, jobs, material, frames=24):
             shots.append((float(clock[k]), stuff.mesh()))
     for (t, shape), (until, _) in zip(shots, [*shots[1:], (None, None)]):
         count = shape[2].size
+        if not count:  # all of it is gone
+            continue
         film.part("Material", shape, skin, ([t], [count]) if until is None else ([t, until], [count, 0]))
 
     grey, steel, dark = film.material(rgb(PATHS["Rapid"]), 0.8), film.material(rgb("#d7dbe0"), 0.25, 0.2), film.material(rgb("#3f4650"), 0.5, 0.2)
@@ -145,4 +152,45 @@ def printed(path, title, moves, features, bed=None):
     film.part("Heater block", sc.slab((-8, -6, 5), (8, 6, 15)), film.material(rgb("#aab2bd"), 0.4, 0.2), parent=head)
     film.move(head, t, spot[pick])
     times, told = sc.signals(clock, length, [("Machine time (min)", spent / 60), ("Layer", m[:, 9]), ("Speed (mm/s)", m[:, 5])])
+    film.write(path, title, times, told, seconds=round(whole))
+
+
+def laser(path, title, jobs, facts):
+    """The sheet under the laser: the light runs along every line and leaves its cut."""
+    film = sc.Scene()
+    wide, deep = facts["sheet_mm"]
+    thick = facts["thickness_mm"]
+    rows = [np.asarray(r, float) for _, r in jobs]
+    rows = [np.r_[[[0, 0, 0, 0, 0]] if k == 0 else rows[k - 1][-1:], r] for k, r in enumerate(rows)]
+    spent = []
+    for r in rows:
+        way = np.linalg.norm(np.diff(r[:, :2], axis=0), axis=1)
+        spent.append(np.r_[0, np.cumsum(way / np.where(r[1:, 3] > 0, r[1:, 3], 6000.0) * 60)])
+    ends = np.cumsum([s[-1] for s in spent])
+    whole = max(float(ends[-1]), 1e-3)
+    length = sc.watchable(whole)
+    clocks = [(s + end - s[-1]) * length / whole for s, end in zip(spent, ends)]
+    sheet = {"plywood": "plywood", "wood": "wood", "mdf": "wood", "cardboard": "wood", "leather": "wood"}.get(facts["material"], "plastic")
+    film.part("Sheet", sc.slab((0, 0, -thick), (wide, deep, 0)), film.material(rgb(STOCK[sheet][0]), 0.8))
+    where, when = [], []
+    for (name, _), r, clock in zip(jobs, rows, clocks):
+        pick, t = sc.moments(clock, length)
+        where.append(np.c_[r[pick, :2], np.zeros(len(pick))])
+        when.append(t)
+        on = np.flatnonzero((r[:, 3] > 0) & (np.arange(len(r)) > 0))  # the first row is where the head already was
+        begins = np.r_[True, np.diff(on) > 1]
+        spots = np.sort(np.r_[on, on[begins] - 1])
+        starts = np.zeros(len(spots), bool)
+        starts[np.flatnonzero(begins) + np.arange(begins.sum())] = True
+        size = np.full((len(spots), 2), (max(facts["kerf_mm"], max(wide, deep) / 400), 0.12))
+        shape, owner = sc.beads(starts, np.c_[r[spots, :2], np.full(len(spots), 0.03)], size, 80_000)
+        film.part(name, shape, film.material(rgb("#2a1a10") if name == "Cut" else rgb("#7a4a22"), 0.9), sc.growth(owner, clock[spots], t))
+    head = film.node({"name": "Laser head"})
+    film.part("Light", sc.lathe([(0, -thick), (0.25, -thick), (0.6, 8)], 16), film.material(rgb("#ef4444"), 0.4), parent=head)
+    film.part("Laser", sc.lathe([(0, 8), (3, 8), (7, 18), (7, 40), (0, 40)]), film.material(rgb("#3f4650"), 0.5, 0.2), parent=head)
+    when, where = np.concatenate(when), np.concatenate(where)
+    ok = np.r_[True, np.diff(when) > 0]
+    film.move(head, when[ok], where[ok])
+    clock, r = np.concatenate(clocks), np.concatenate(rows)
+    times, told = sc.signals(clock, length, [("Machine time (min)", clock / length * whole / 60), ("Speed (mm/min)", np.where(r[:, 3] > 0, r[:, 3], 6000.0)), ("Light", r[:, 4])])
     film.write(path, title, times, told, seconds=round(whole))

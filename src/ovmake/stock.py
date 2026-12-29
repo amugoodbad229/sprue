@@ -120,20 +120,27 @@ class Stock:
                 k = np.arange(len(p))[:, None] * 4
                 add(p, n, np.concatenate([k + [0, 1, 2], k + [0, 2, 3]]))
 
+        def merged(flat, same, h, spots, look):
+            first, last = np.argwhere(flat & ~same[:, :-1]), np.argwhere(flat & ~same[:, 1:])
+            if len(first):
+                j, i0, i1 = first[:, 0], first[:, 1], last[:, 1] + 1
+                turn = np.lexsort((j, np.round(h[j, i0], 5), i1, i0))
+                j, i0, i1 = j[turn], i0[turn], i1[turn]
+                new = np.r_[True, (np.diff(j) != 1) | (np.diff(i0) != 0) | (np.diff(i1) != 0) | (abs(np.diff(h[j, i0])) > 1e-5)]
+                top = j[np.r_[new[1:], True]] + 1
+                j, i0, i1 = j[new], i0[new], i1[new]
+                patches(np.stack([spots[j, i0], spots[j, i1], spots[top, i1], spots[top, i0]], 1), np.array([0.0, 0, look]))
+
         # Level stretches of a row become one long face, and equal ones on top of each other one large face.
         level = (np.ptp(np.stack([h[:-1, :-1], h[:-1, 1:], h[1:, :-1], h[1:, 1:]]), axis=0) < 1e-6) & ~split & ~gone
         same = np.zeros((ny - 1, nx), bool)
         same[:, 1:-1] = level[:, 1:] & level[:, :-1]
-        first = np.argwhere(level & ~same[:, :-1])
-        last = np.argwhere(level & ~same[:, 1:])
-        if len(first):
-            j, i0, i1 = first[:, 0], first[:, 1], last[:, 1] + 1
-            turn = np.lexsort((j, np.round(h[j, i0], 5), i1, i0))
-            j, i0, i1 = j[turn], i0[turn], i1[turn]
-            new = np.r_[True, (np.diff(j) != 1) | (np.diff(i0) != 0) | (np.diff(i1) != 0) | (abs(np.diff(h[j, i0])) > 1e-5)]
-            top = j[np.r_[new[1:], True]] + 1
-            j, i0, i1 = j[new], i0[new], i1[new]
-            patches(np.stack([spots[j, i0], spots[j, i1], spots[top, i1], spots[top, i0]], 1), np.array([0.0, 0, 1]))
+        merged(level, same, h, spots, 1.0)
+        # The underside, open where the block is cut through.
+        below = np.dstack([spots[..., :2], np.full_like(h, floor)])
+        same = np.zeros((ny - 1, nx), bool)
+        same[:, 1:-1] = ~gone[:, 1:] & ~gone[:, :-1]
+        merged(~gone, same, below[..., 2], below, -1.0)
         # Everything smooth, on shared points.
         j, i = np.nonzero(~level & ~split & ~gone)
         if len(j):
@@ -180,10 +187,11 @@ class Stock:
             face = np.c_[end[:, 1] - foot[:, 1], foot[:, 0] - end[:, 0], np.zeros(len(q))]
             size = np.linalg.norm(face, axis=1)
             face /= np.maximum(size, 1e-12)[:, None]
-            higher = heights[q, k] > heights[q, (k + 1) % 4]
-            face *= np.where(higher, -1, 1)[:, None]  # out of the material, into the open
-            out = after[q, k, :2] - corner[q, k, :2]
-            face *= np.where((face[:, :2] * out).sum(1) * np.where(higher, 1, -1) < 0, -1, 1)[:, None]
+            # Out of the material: from the corners that stand higher than the middle of this wall to the lower ones.
+            low = heights[q] < ((heights[q, k] + heights[q, (k + 1) % 4]) / 2)[:, None]
+            spot = corner[q][..., :2]
+            out = (spot * low[..., None]).sum(1) / low.sum(1)[:, None] - (spot * ~low[..., None]).sum(1) / (~low).sum(1)[:, None]
+            face *= np.where((face[:, :2] * out).sum(1) < 0, -1, 1)[:, None]
             jj, ii = j[q], i[q]
             line = np.select([k == 0, k == 1, k == 2], [(jj * nx + ii) * 2, (jj * nx + ii + 1) * 2 + 1, ((jj + 1) * nx + ii) * 2], (jj * nx + ii) * 2 + 1)
             summed = np.zeros((ny * nx * 2, 3))
@@ -199,7 +207,7 @@ class Stock:
             mean = mean[q] / np.maximum(np.linalg.norm(mean[q], axis=1), 1e-12)[:, None]
             mean = np.where((mean * face).sum(1, keepdims=True) > 0.7, mean, face)
             patches(quad, np.stack([soft, mean, mean, soft], 1))
-        # The four sides of the block and its underside.
+        # The four sides of the block.
         for line, walls, n in ((spots[0], wx[0], (0, -1, 0)), (spots[-1], wx[-1], (0, 1, 0)), (spots[:, 0], wy[:, 0], (-1, 0, 0)), (spots[:, -1], wy[:, -1], (1, 0, 0))):
             a, b = line[:-1], line[1:]
             has = ~np.isnan(walls)
@@ -208,8 +216,8 @@ class Stock:
             for p, q in ((a, np.c_[mid[:, :2], low[:, 0]]), (np.c_[mid[:, :2], low[:, 1]], b)):
                 foot = np.array([1.0, 1, 0]), np.array([0, 0, floor])
                 patches(np.stack([p * foot[0] + foot[1], q * foot[0] + foot[1], q, p], 1), np.array(n, float))
-        w, d = self.size[:2]
-        patches(np.array([[[0, 0, floor], [0, d, floor], [w, d, floor], [w, 0, floor]]], float), np.array([0.0, 0, -1]))
+        if not points:
+            return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), int)
         points, normals, faces = np.concatenate(points), np.concatenate(normals), np.concatenate(faces)
         # Every triangle looks the way its normal points.
         t = points[faces]
