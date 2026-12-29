@@ -1,0 +1,89 @@
+# Builds ovslice for every system and keeps the zip. A tag like engine-1 also publishes it as a release.
+name: engine
+on:
+  push:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+    branches: [main]
+    tags: ["engine-*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, name: win32-x64}
+          - {os: ubuntu-22.04, name: linux-x64}
+          - {os: macos-15, name: darwin-arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: bash
+    env:
+      WANTED: dep_ZLIB dep_PNG dep_JPEG dep_EXPAT dep_Boost dep_TBB dep_Cereal dep_NLopt dep_Eigen dep_GMP dep_MPFR dep_CGAL dep_libnoise
+    steps:
+      - uses: actions/checkout@v7
+      - id: tag
+        run: echo "orca=$(tr -d '\r\n' < engine/ORCA_TAG)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: OrcaSlicer/OrcaSlicer
+          ref: ${{ steps.tag.outputs.orca }}
+          path: orca
+          fetch-depth: 1
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build autoconf automake libtool texinfo nasm clang-15
+          echo "CC=clang-15" >> "$GITHUB_ENV"; echo "CXX=clang++-15" >> "$GITHUB_ENV"
+      - name: Tools (Mac)
+        if: runner.os == 'macOS'
+        run: brew install automake libtool texinfo nasm ninja || true
+      - id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: prefix
+          key: deps-${{ matrix.name }}-${{ steps.tag.outputs.orca }}-1
+      - name: Build the libraries the engine needs
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          export CMAKE_POLICY_VERSION_MINIMUM=3.10
+          if [ "$RUNNER_OS" = Windows ]; then generator=(-A x64); else generator=(-G Ninja); fi
+          cmake -S orca/deps -B orca/deps/build "${generator[@]}" -DCMAKE_BUILD_TYPE=Release -DDESTDIR="$(pwd -W 2>/dev/null || pwd)/prefix" -DSLIC3R_CAD=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=TRUE
+          for one in $WANTED; do echo "::group::$one"; cmake --build orca/deps/build --config Release --target "$one"; echo "::endgroup::"; done
+      - if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: prefix
+          key: deps-${{ matrix.name }}-${{ steps.tag.outputs.orca }}-1
+      - name: Build ovslice
+        run: |
+          here="$(pwd -W 2>/dev/null || pwd)"
+          if [ "$RUNNER_OS" = Windows ]; then generator=(-A x64); else generator=(-G Ninja); fi
+          cmake -S engine -B out "${generator[@]}" -DCMAKE_BUILD_TYPE=Release -DORCA_DIR="$here/orca" -DCMAKE_PREFIX_PATH="$here/prefix/usr/local" -DCMAKE_INSTALL_PREFIX="$here/ovslice"
+          cmake --build out --config Release --target ovslice --parallel 4
+          cmake --install out --config Release
+          ls -la ovslice
+          ./ovslice/ovslice --version
+      - name: Pack
+        run: cmake -E chdir ovslice cmake -E tar cf "../ovslice-${{ matrix.name }}.zip" --format=zip . && ls -la *.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ovslice-${{ matrix.name }}
+          path: ovslice-${{ matrix.name }}.zip
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/engine-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "ovslice, built from OrcaSlicer ${{ steps.tag.outputs.orca }}. Source: this tag plus that OrcaSlicer tag." 2>/dev/null || true
+          gh release upload "$GITHUB_REF_NAME" "ovslice-${{ matrix.name }}.zip" --repo "$GITHUB_REPOSITORY" --clobber
