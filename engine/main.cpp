@@ -1,10 +1,11 @@
 // ovslice: slices meshes into G-code with OrcaSlicer's engine, following the steps of OrcaSlicer's own command line.
 //
-//   ovslice --machine m.json --process p.json --filament f.json --out part.gcode [--statistics s.json] [--copies 2] [--orient] part.stl ...
+//   ovslice --machine m.json --process p.json --filament f.json --out part.gcode [--statistics s.json] [--moves m.bin] [--copies 2] [--orient] part.stl ...
 //
 // The three JSON files are complete presets: every value they inherit is already filled in.
 // It prints one JSON object. The exit code is 0 for a good slice, 1 when the engine refused, 2 for wrong arguments.
 #include <libslic3r/libslic3r.h>
+#include <libslic3r/ExtrusionEntity.hpp>
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #include <libslic3r/GCode/GCodeStatistics.hpp>
 #include <libslic3r/Model.hpp>
@@ -17,6 +18,7 @@
 #include <boost/dll/runtime_symbol_info.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/args.hpp>
+#include <boost/nowide/fstream.hpp>
 #include <boost/nowide/iostream.hpp>
 #include <map>
 #include <mutex>
@@ -91,6 +93,20 @@ static void place(Model &model, const DynamicPrintConfig &config, int copies, bo
     arrange_objects(model, bed, rules);
 }
 
+// Every move as ten little-endian floats: x y z, bead width and height, speed in mm/s, seconds, kind of move, feature, layer.
+static void write_moves(const GCodeProcessorResult &result, const std::string &path)
+{
+    std::vector<float> rows;
+    rows.reserve(result.moves.size() * 10);
+    for (const auto &m : result.moves)
+        rows.insert(rows.end(), {m.position.x(), m.position.y(), m.position.z(), m.width, m.height, m.actual_feedrate > 0 ? m.actual_feedrate : m.feedrate,
+                                 m.time[0], float(m.type), float(m.extrusion_role), float(m.layer_id)});
+    boost::nowide::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(rows.data()), std::streamsize(rows.size() * sizeof(float)));
+    if (!file)
+        throw RuntimeError("Could not write " + path);
+}
+
 int main(int argc, char **argv)
 {
     boost::nowide::args utf8(argc, argv);
@@ -111,7 +127,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (parts.empty() || !given.count("machine") || !given.count("process") || !given.count("filament") || !given.count("out")) {
-        boost::nowide::cerr << "ovslice --machine m.json --process p.json --filament f.json --out part.gcode [--statistics s.json] [--copies n] [--orient] part.stl ..." << std::endl;
+        boost::nowide::cerr << "ovslice --machine m.json --process p.json --filament f.json --out part.gcode [--statistics s.json] [--moves m.bin] [--copies n] [--orient] part.stl ..." << std::endl;
         return 2;
     }
 
@@ -158,6 +174,11 @@ int main(int argc, char **argv)
             throw RuntimeError("The toolpath leaves the printable area of this printer");
         if (given.count("statistics"))
             export_gcode_statistics(result, given["statistics"]);
+        if (given.count("moves")) {
+            write_moves(result, given["moves"]);
+            for (int role = 0; role < int(erCount); ++role)
+                answer["features"].push_back(ExtrusionEntity::role_to_string(ExtrusionRole(role)));
+        }
         answer["ok"] = true;
         return say(0);
     } catch (const std::exception &problem) {

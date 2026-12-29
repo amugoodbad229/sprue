@@ -1,5 +1,6 @@
 """Flat outlines: lists of closed loops, counter-clockwise round material and clockwise round holes."""
 import numpy as np
+from raygeo.geo.algo.simplify import simplify_polyline
 from raygeo.geo.shape import polygon as pg
 
 from .mesh import area
@@ -60,27 +61,8 @@ def pieces(loops):
 
 
 def thin(path, tolerance):
-    """The path without points that lie on the line between their neighbours."""
-    path = np.asarray(path, float)
-    keep = np.zeros(len(path), bool)
-    keep[[0, -1]] = True
-    todo = [(0, len(path) - 1)]
-    while todo:
-        a, b = todo.pop()
-        if b - a < 2:
-            continue
-        way = path[b] - path[a]
-        size = np.linalg.norm(way)
-        off = path[a + 1:b] - path[a]
-        if size > 1e-9:
-            along = np.clip(off @ way / size, 0, size)
-            off = off - along[:, None] * way / size
-        far = np.linalg.norm(off, axis=1)
-        k = int(far.argmax())
-        if far[k] > tolerance:
-            keep[a + 1 + k] = True
-            todo += [(a, a + 1 + k), (a + 1 + k, b)]
-    return path[keep]
+    """The flat path without points that lie on the line between their neighbours."""
+    return np.array(simplify_polyline([tuple(p) for p in np.asarray(path, float).tolist()], tolerance), float)
 
 
 def within(points, loops):

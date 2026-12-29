@@ -27,7 +27,7 @@ jobs:
       run:
         shell: bash
     env:
-      WANTED: dep_ZLIB dep_PNG dep_JPEG dep_EXPAT dep_Boost dep_TBB dep_Cereal dep_NLopt dep_Eigen dep_GMP dep_MPFR dep_CGAL dep_libnoise
+      WANTED: dep_PNG dep_JPEG dep_EXPAT dep_Boost dep_TBB dep_Cereal dep_NLopt dep_Eigen dep_GMP dep_MPFR dep_CGAL dep_libnoise
     steps:
       - uses: actions/checkout@v7
       - id: tag
@@ -56,9 +56,11 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           export CMAKE_POLICY_VERSION_MINIMUM=3.10
+          own=(-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE); WANTED="dep_ZLIB $WANTED"
+          if [ "$RUNNER_OS" = macOS ]; then own=(); WANTED="${WANTED#dep_ZLIB }"; fi  # the system's zlib; the old one does not build there
           if [ "$RUNNER_OS" = Windows ]; then generator=(-A x64); else generator=(-G Ninja); fi
           cmake -S orca/deps -B orca/deps/build "${generator[@]}" -DCMAKE_BUILD_TYPE=Release -DDESTDIR="$(pwd -W 2>/dev/null || pwd)/prefix" -DSLIC3R_CAD=OFF \
-            -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=TRUE
+            "${own[@]}" -DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=TRUE
           for one in $WANTED; do echo "::group::$one"; cmake --build orca/deps/build --config Release --target "$one"; echo "::endgroup::"; done
       - if: steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

@@ -1,7 +1,7 @@
 """Programs for a 3-axis CNC mill or router.
 
 The part stands in a block of material, z up. It is cut in the order a machinist would: clear the bulk, finish the level
-floors and the walls, then the curved faces with a ball, then the holes. Clearing grows outwards from where the material is
+floors and the walls, drill the holes, then the curved faces with a ball. Clearing grows outwards from where the material is
 already gone by the same bite each time, so the load on the tool stays even. Program zero is the front left corner of the
 block, on its top.
 """
@@ -51,11 +51,11 @@ class Block:
         self.filled = []  # holes left to the drill
 
     def shadow(self, z):
-        """Everything of the part at or above z, seen from above."""
+        """Everything of the part above z, seen from above. A level face at z itself is not in the way of a tool standing on it."""
         z = round(z, 4)
         if z not in self.kept:
-            over = (self.normals[:, 2] > 1e-6) & (self.lowest >= z - 1e-6)
-            self.kept[z] = sh.union([*mesh.section(self.tris, z + 2e-4), *self.tris[over][..., :2]])
+            over = (self.normals[:, 2] > 1e-6) & (self.lowest > z + 1e-3)
+            self.kept[z] = sh.union([*mesh.section(self.tris, z + 1e-3), *self.tris[over][..., :2]])
         return sh.union([*self.kept[z], *self.filled]) if self.filled else self.kept[z]
 
     def room(self, z, radius, leave=0.0):
@@ -206,7 +206,8 @@ def _join(program, paths, z, top, r):
         else:
             program.over(x, y, min(top + 0.5, SAFE))
             program.go(x, y, z, program.tool["plunge"])
-        program.follow(np.c_[path, np.full(len(path), z)])
+        lean = sh.thin(path, 0.003)
+        program.follow(np.c_[lean, np.full(len(lean), z)])
         done.append(path)
 
 
@@ -259,7 +260,7 @@ def drop(surf, cut, xy, floor=-1e4):
     return np.array([p.z for p in points]), np.array([(c.x, c.y, c.z) for c in touch])
 
 
-def curved(block, spec, floor, height, pitch=0.4):
+def curved(block, spec, floor, height, pitch=0.2):
     """Back and forth over everything that is neither level nor upright, as runs of points (n, 3)."""
     n = block.normals[:, 2]
     slope = (n > 0.02) & (n < 0.9995) & (block.lowest >= floor - 1e-6)
@@ -350,18 +351,7 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
                         continue
                     _join(job, [(None, sh.spaced(loop, 5))], z, z + small["down"], finish / 2)
     out.append(job)
-    # 4. curved and sloping faces
-    job = Program("Finish the curved faces", dome)
-    for run in curved(block, dome, bottom, scallop):
-        here = job.at()
-        near = here is not None and np.hypot(run[0, 0] - here[0], run[0, 1] - here[1]) < dome["diameter"]
-        if near and abs(run[0, 2] - here[2]) < dome["diameter"] / 2:
-            job.go(*run[0], dome["feed"])
-        else:
-            job.over(run[0, 0], run[0, 1], min(run[0, 2] + 1.5, SAFE))
-        job.follow(sh.thin(run, 0.002))
-    out.append(job)
-    # 5. holes
+    # 4. holes, before the ball could fall into them
     for wide in sorted({h[2] for h in drilled}):
         spec = tool("drill", wide, material, machine)
         job = Program(f"Drill {wide:g} mm", spec)
@@ -377,11 +367,34 @@ def plan(tris, material="aluminium", machine=None, *, side=None, above=1.0, belo
                 if here > end + 1e-6:
                     job.go(x, y, here + 0.3)
         out.append(job)
+    # 5. curved and sloping faces
+    job = Program("Finish the curved faces", dome)
+    for run in curved(block, dome, bottom, scallop):
+        here = job.at()
+        near = here is not None and np.hypot(run[0, 0] - here[0], run[0, 1] - here[1]) < dome["diameter"]
+        if near and abs(run[0, 2] - here[2]) < dome["diameter"] / 2:
+            job.go(*run[0], dome["feed"])
+        else:
+            job.over(run[0, 0], run[0, 1], min(run[0, 2] + 1.5, SAFE))
+        xz = sh.thin(run[:, [0, 2]], 0.002)  # a run goes along x
+        job.follow(np.c_[xz[:, 0], np.full(len(xz), run[0, 1]), xz[:, 1]])
+    out.append(job)
     for job in out:
         if job.rows:
             x, y, *_ = job.at()
             job.go(x, y, SAFE)
-    return block, [job for job in out if job.rows], notes
+    out = [job for job in out if job.rows]
+    _soften(out)
+    return block, out, notes
+
+
+def _soften(jobs):
+    """Slows the rapid moves down that would meet material: they stop above it and plunge at a cutting feed."""
+    from .check import crashes
+    for job, hits in zip(jobs, crashes(jobs)):
+        for k, deep in reversed(hits):
+            x, y, z, _ = job.rows[k]
+            job.rows[k:k + 1] = [(x, y, min(z + deep + 0.5, SAFE), 0.0), (x, y, z, float(job.tool["plunge"]))]
 
 
 def _edge(loop, block, r):
