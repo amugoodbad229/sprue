@@ -1,4 +1,4 @@
-# Builds ovslice for every system and packs it with sprue. A tag like v0.1.0 also publishes the zips as a release.
+# Builds ovslice for every system and packs it with sprue. Pushing the tag v0.1 again also publishes the zips. Until the first official release the version stays 0.1, and a zip is told apart by the commit in its name.
 name: release
 on:
   push:
@@ -92,15 +92,15 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen && uv run --frozen pytest -q -rs
       - name: Pack
-        run: cmake -E tar cf "sprue-${{ matrix.name }}.zip" --format=zip ovslice src pyproject.toml uv.lock README.md LICENSE NOTICE.md && ls -la *.zip
+        run: cmake -E tar cf "sprue-${{ matrix.name }}-${GITHUB_SHA::7}.zip" --format=zip ovslice src pyproject.toml uv.lock README.md LICENSE NOTICE.md && ls -la *.zip
       - uses: actions/upload-artifact@v7
         with:
           name: sprue-${{ matrix.name }}
-          path: sprue-${{ matrix.name }}.zip
+          path: sprue-${{ matrix.name }}-*.zip
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "With the slicing engine of OrcaSlicer ${{ steps.tag.outputs.orca }}. Source: this tag plus that OrcaSlicer tag." 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" "sprue-${{ matrix.name }}.zip" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --title "$GITHUB_REF_NAME" --notes "With the slicing engine of OrcaSlicer ${{ steps.tag.outputs.orca }}. The name of every file ends with the commit it was built from: that commit plus that OrcaSlicer tag is its source. Older files stay, because programs that use sprue ask for one exact file." 2>/dev/null || true
+          gh release upload "$GITHUB_REF_NAME" sprue-${{ matrix.name }}-*.zip --repo "$GITHUB_REPOSITORY" --clobber

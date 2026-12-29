@@ -1,6 +1,6 @@
 # What we read, and what we decided
 
-sprue grows by building in published methods. This page lists the papers we read **from beginning to end** for each job, what they prove, and why a method went in or stayed out. "Proven" says how: *machine* means real parts were made and measured, *computed* means the authors compared programs or simulations.
+sprue grows by building in published methods. This page lists the papers behind each job, what they prove, and why a method went in or stayed out. Of the 22 in the tables we read **19 from beginning to end**; the other three are marked **(partly read)**, and no method rests on one of them alone. Another 11, of which we know only the abstract, are [at the end](#only-the-abstract). "Proven" says how: *machine* means real parts were made and measured, *computed* means the authors compared programs or simulations.
 
 The rule: a method goes in when its numbers hold up against others on the same task, when they are about something sprue does, and when we could repeat the gain with sprue itself.
 
@@ -15,11 +15,11 @@ The rule: a method goes in when its numbers hold up against others on the same t
 | Paper | What it shows | Proven | Decision |
 |---|---|---|---|
 | Liu, Shan, Mao, *Minimizing Delamination*, Manufacturing Letters 49 Suppl. (2026) 944–950 ([S2213846326001604](https://www.sciencedirect.com/science/article/pii/S2213846326001604)) | One stress analysis, and the layers go across the main pull. Dog bones carried 4.7 and 8.4 times as much as in other positions. A number says when the position hardly matters | machine, one shape, load known | **In, as the principle** (`--then strong`). The load is usually not known here, so we put 15 general ones in its place |
-| Mukras, Omar, review, Polymers 19:35 (2027), [mdpi 19/1/35](https://www.mdpi.com/2073-4360/19/1/35) | Upright against flat: PETG 51 % weaker, ABS 45 %, PLA 37 to 77 % | machine, many studies | **In**: the one number of the method, 0.5 |
-| Azcaray et al., PETG (2026), [mdpi 16/19/9401](https://www.mdpi.com/2076-3417/16/19/9401) | Pressing hardly cares about the position, pulling does most | machine | **In**: pressed layers count as whole |
-| Ulu et al. 2015, and Ulu's thesis, [arXiv 1811.00548](https://arxiv.org/abs/1811.00548) (sections read) | Compare positions by the weakest place in the part | computed and machine | **In, as the principle**; historical baseline |
+| Mukras, Omar, review, Polymers 19:35 (2027), [mdpi 19/1/35](https://www.mdpi.com/2073-4360/19/1/35) | Upright against flat: PETG 51 % weaker, ABS 45 %, PLA 37 to 77 % | machine, many studies | **In**: the one number of the method, 0.5. The plastics differ, so we tried 0.23 to 0.63 on the 8 parts of `scripts/strength.py`: the same way up won every time |
+| Azcaray et al., PETG (2026), [mdpi 16/19/9401](https://www.mdpi.com/2076-3417/16/19/9401) | Pressed, the weaker position keeps 90 % of the strength. Pulled, 29 %, but that test turned the lines within a layer, not the layers | machine, 3 of each kind | **In**: pressed layers count as whole. Its pulling number is not used |
+| Ulu et al. 2015, and Ulu's thesis, [arXiv 1811.00548](https://arxiv.org/abs/1811.00548) **(partly read)** | Compare positions by the weakest place in the part | computed and machine | **In, as the principle**; historical baseline |
 | Umetani, Schmidt, *Cross-sectional structural analysis* (2013) | From the shape alone, by bending of cross-sections: 0.4 to 3.7 kgf | machine | **Out.** Autodesk holds a patent on it, US 10,239,258, until 2037. sprue does not cut parts into cross-sections |
-| Zhou, Panetta, Zorin, *Worst-case structural analysis* (2013) | The weakest place under any load, from the ways a part vibrates | computed and machine | **Out.** Patent application US 2015/0278414, granted, until 2036. sprue does not use vibrations |
+| Zhou, Panetta, Zorin, *Worst-case structural analysis* (2013) **(partly read:** the patent decided**)** | The weakest place under any load, from the ways a part vibrates | computed and machine | **Out.** Patent application US 2015/0278414, granted, until 2036. sprue does not use vibrations |
 
 ## 3D printing: supports
 
@@ -37,7 +37,7 @@ As the pattern hardly matters for the surface, we chose it by plastic and time: 
 | Noor, *Stress-Guided Localized Infill Variation for Improving the Mechanical Efficiency of FDM-Printed L-Bracket Structures*, Polymers (2026), [10.3390/polym18192321](https://doi.org/10.3390/polym18192321) | 30 % infill where the stress is high in a bracket of 15 %: 53 % more load for 13 % more time. 30 → 50 %: 13 % more load for 21 % more time. 15 → 70 %: only 10 % | machine: 80 PLA brackets broken, 8 of each kind | **In** (`print --strong`), with twice the infill and never over 50 %, because the large steps did worse. One shape, one plastic, one steady load |
 | Wade, Beck, MacCurdy, *Functionally Grading the Slicing Process by Compiling Design Intent into Slicer Projects* (2026), [arXiv 2607.25326](https://arxiv.org/abs/2607.25326) | Regions with settings of their own can be handed to Prusa- and OrcaSlicer as modifier bodies | feasibility, no strength test | **In**, as the way `--strong` reaches the engine |
 | Zois, Antoniou, *OptiFill* (2026), [engrXiv 9193](https://engrxiv.org/preprint/view/9193) | A workflow from stress analysis to local infill | computed | Same idea as Noor; its up to 70 % infill is not used, see above |
-| Dick, *Evaluation of a Novel Method for Fused Deposition Modeling Wall Construction*, thesis, University of Wisconsin-Stout (2025) | Walls laid like bricks. ABS pulled upright became 6.1 MPa (sideways offset) and 12.3 MPa (upward offset) weaker | machine | **Out.** Often recommended as stronger; this test shows the opposite |
+| Dick, *Evaluation of a Novel Method for Fused Deposition Modeling Wall Construction*, thesis, University of Wisconsin-Stout (2025) **(partly read)** | Walls laid like bricks. ABS pulled upright became 6.1 MPa (sideways offset) and 12.3 MPa (upward offset) weaker | machine | **Out.** Often recommended as stronger; this test shows the opposite |
 | Chandra, Mahato, Sharma, *Intent-Driven Strength Optimization of FDM Printed Parts* (2026), [arXiv 2612.14877](https://arxiv.org/abs/2612.14877) | A model that predicts strength from settings | records shuffled into training and test | **Out.** Test rows share their settings with training rows, so the error on new settings is unknown |
 
 ## 3D printing: without supports, and many parts
@@ -54,7 +54,7 @@ As the pattern hardly matters for the surface, we chose it by plastic and time: 
 |---|---|---|---|
 | Savrasov et al., *MillBill: A Machining Agent with Geometric Feedback* (2026), [arXiv 2611.22565](https://arxiv.org/abs/2611.22565) | 100 parts. Milled from above only, 66.4 % of the surface comes within 0.1 mm; with sides chosen by what a tool in its holder reaches, 97.0 %; with a language model on top, 97.4 % | computed | **In** (`cnc --every-side`), without the language model: it adds 0.4 points. Their part models are not published, so we could not repeat it on the same parts |
 | Baltadouros, Lauwers, Duflou (2026), [arXiv 2609.05467](https://arxiv.org/abs/2609.05467) | Sides chosen by what can be *seen* from them | computed, 2 parts | **Out.** Seen is not reached: the holder is in the way |
-| Zeng et al., feed by cutting force (2025), [10.1016/j.cjme.2025.100102](https://doi.org/10.1016/j.cjme.2025.100102) | A feed that keeps the force even | machine: 36 measured forces | **In** (always on) |
+| Zeng et al., feed by cutting force (2025), [10.1016/j.cjme.2025.100102](https://doi.org/10.1016/j.cjme.2025.100102) | A feed that keeps the force even: 42, 12 and 6 % less time on three parts, and smoother walls | machine: 36 measured forces, one tool, one aluminium | **In** (always on). We take only how the force grows with width and feed, not its size, so it also serves other tools |
 | Xu, Verl, *Lexicographic optimization for real-time CNC feedrate planning* (2026), [arXiv 2606.12151](https://arxiv.org/abs/2606.12151) | 15 % shorter finishing | machine | **Out here.** It runs inside the controller of the machine, which sprue does not replace |
 
 ## Laser: parts on a sheet

@@ -35,5 +35,5 @@ Worth it when OrcaSlicer mends something in slicing that we use, or when the rob
 
 1. Write the new tag into `engine/ORCA_TAG`.
 2. `uv run python scripts/profiles.py <checkout>/resources/profiles <tag> src/sprue/data/profiles.zip`
-3. Raise `version` in `pyproject.toml`, run `uv lock`, commit, push, and push a tag `v…`. GitHub builds and tests Windows, Linux and Mac (about an hour and a half) and publishes the three files. **Never build the engine on your own computer.**
+3. Commit and push. **The version stays 0.1** until the first official release: move the tag instead, `git tag -f v0.1 && git push -f origin v0.1`. GitHub builds and tests Windows, Linux and Mac (about an hour and a half with a new engine, two minutes without) and adds three files to the release `v0.1`, with the commit in their names. The older files stay: an OpenVertical that was not updated still asks for them. **Never build the engine on your own computer.**
 4. In OpenVertical, put the new addresses and sha256 of the three files into `backend/toolbox.json`, row `sprue`.

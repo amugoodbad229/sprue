@@ -42,7 +42,7 @@ uv run sprue laser plate.svg lid.svg --material plywood --thickness 3 --copies 3
 
 ## Built from published methods
 
-For each job we read several papers from beginning to end and compared them. [What we read, and why it went in or stayed out](docs/papers.md).
+For each job we read several papers and compared them. [What we read, and why it went in or stayed out](docs/papers.md).
 
 | What | Option | Result | Source |
 |---|---|---|---|

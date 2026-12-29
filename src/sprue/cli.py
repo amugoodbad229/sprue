@@ -246,7 +246,7 @@ def engine(a):
         raise Refused("There is no slicing engine for this kind of computer yet. CNC and laser jobs work without it.")
     from . import printer
     with _ask("https://api.github.com/repos/amugoodbad229/sprue/releases/latest") as told:
-        pack = next(f for f in json.load(told)["assets"] if f["name"] == f"sprue-{here}.zip")
+        pack = max((f for f in json.load(told)["assets"] if f["name"].startswith(f"sprue-{here}")), key=lambda f: f["created_at"])
     data = _fetched(pack)
     root = Path(__file__).parents[2]
     folder = root / "ovslice"
