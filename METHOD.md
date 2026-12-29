@@ -168,10 +168,10 @@ Where the zones come from is not the business of a slicer. OpenVertical computes
 
 1. The part is meshed with quadratic tetrahedra. The walls are solid plastic, the rest is gyroid infill.
 2. Infill filled to the share d has the stiffness `d − (1 − d)^0.77 · d^1.2` of solid plastic ([Bean, Vel, Lopez-Anido, 2025](https://doi.org/10.1007/s40964-025-01200-7), equation 8) and the strength `d^2.2`. The power is ours: it meets the gyroids that [Netto, Sardinha and Leite](https://www.sciencedirect.com/science/article/pii/S0167663624001431) crushed, 9 to 40 % full, at 0.91 of their strength on average.
-3. Where the stress times the safety is above that strength the infill gets denser, elsewhere thinner, 10 to 80 %. As this moves the load, the stress is computed again, until 95 % of the infill changes by less than 3 %.
+3. Where the stress times the safety is above that strength the infill gets denser, elsewhere thinner, 10 to 80 %. As this moves the load, the stress is computed again, until 95 % of the infill changes by less than 3 %. The density is evened out over a good half of a tetrahedron, so no edge of the mesh shows in the zones.
 4. The densities are split into at most four zones, so that they take the least plastic and no place gets less than it needs. A zone more has to save 1 % of the plastic: [Ebrahimi, 2026](https://doi.org/10.1016/j.rineng.2026.111584) found nothing gained by going from five to seven, and stress jumps where zones meet.
 
-**Checked.** Walled beams bend within 2 % of the textbook. For the ten kinds of brackets of 2.5, the load at which the computed walls reach their strength is 43 to 73 % of the load at which the real ones broke. So the number is on the safe side, and it is not a prediction of when a part breaks. The infill reaches its strength long before that (at 11 to 51 %), and the bracket still holds.
+**Checked.** Walled beams bend within 2 % of the textbook. For the ten kinds of brackets of 2.5, the load at which the computed walls reach their strength is 42 to 71 % of the load at which the real ones broke. So the number is on the safe side, and it is not a prediction of when a part breaks. The infill reaches its strength long before that (at 13 to 59 %), and the bracket still holds.
 
 **Limits.** Steady loads, plastic that bends back, layers that hold half as well as the plastic itself. No heat, no knocks, no fatigue.
 
