@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-from . import mill
+from . import mesh, mill, shapes as sh
 from .mesh import normals
 
 RAPID = 3000.0  # mm/min, for the time estimate
@@ -98,6 +98,25 @@ def crashes(jobs):
         out.append(found)
         past.append((job.tool, points))
     return out
+
+
+def hidden(tris, both_sides=False, slices=48):
+    """How much of the space beside the part (mm3) lies under the part itself, where no tool from above reaches; with both sides, from neither."""
+    low, high = tris[..., 2].min(), tris[..., 2].max()
+    step = (high - low) / slices
+    at = low + step * (np.arange(slices) + 0.5) + 1.7e-5  # beside level faces, not on them
+    cuts = [mesh.section(tris, z) for z in at]
+
+    def shade(cuts):
+        """What a light from the first slice on would leave dark at every slice."""
+        dark, out = [], []
+        for cut in cuts:
+            dark = sh.union([*dark, *cut]) if len(cut) else dark
+            out.append(dark)
+        return out
+    above = shade(cuts[::-1])[::-1]
+    dark = [sh.both(a, b) for a, b in zip(above, shade(cuts))] if both_sides else above
+    return max(0.0, float(sum(sum(map(mesh.area, sh.minus(d, cut))) for d, cut in zip(dark, cuts) if len(d)) * step))
 
 
 def run(block, jobs, cell=None):

@@ -50,7 +50,7 @@ def _solid(path):
 
 
 def cnc(a):
-    from . import check, gcode, mill, replay
+    from . import check, gcode, mesh, mill, replay
     tris = _solid(a.part)
     size = np.ptp(tris, axis=(0, 1))
     room = {"rpm": a.rpm, "feed": a.feed}
@@ -78,6 +78,11 @@ def cnc(a):
             "block_mm": [round(float(v), 2) for v in block.size], "zero": "front left corner of the block, on its top", "difference_from_plan_mm": round(off, 4), **told,
             "operations": [{"name": j.title, "tool": j.tool["name"], "rpm": j.tool["rpm"], "feed_mm_min": j.tool["feed"], "minutes": round(s / 60, 1)} for j, s in zip(jobs, told["seconds"])], "notes": notes})
         about["sides"][-1].pop("seconds")
+    unseen = check.hidden(tris, a.both_sides)
+    if unseen > max(1.0, 1e-3 * abs(mesh.volume(tris))):
+        about["warnings"] = [f"{unseen:.0f} mm3 of recesses lie under the part itself, where a tool from {'either side' if a.both_sides else 'above'} cannot reach. They stay filled with material."
+                             + ("" if a.both_sides else " --both-sides may reach them.")]
+    about["cannot_reach_mm3"] = round(unseen, 1)
     about |= {"machine": "cnc", "part_mm": [round(float(v), 2) for v in size], "material": a.material, "controller": a.controller, "minutes": round(sum(o["minutes"] for s in about["sides"] for o in s["operations"]), 1), "replay": films}
     if not a.both_sides:
         about["left_to_do"] = f"The part stands on {a.base:g} mm of material that holds it. Saw it off, or run again with --both-sides to mill it away."

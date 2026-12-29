@@ -5,8 +5,7 @@ import struct
 import numpy as np
 import pytest
 
-from ovmake import cli, gcode, laser, mesh, mill, printer, scene
-from ovmake.check import run
+from ovmake import check, cli, gcode, laser, mesh, mill, printer, scene
 from ovmake.stock import Stock
 
 N = 96
@@ -53,7 +52,7 @@ def test_a_part_is_measured_and_a_broken_one_is_seen():
 @pytest.mark.parametrize("part", [POCKET, BOWL], ids=["pocket", "bowl"])
 def test_the_mill_leaves_the_part_and_nothing_else(part):
     block, jobs, _ = mill.plan(part)
-    told, *_ = run(block, jobs)
+    told, *_ = check.run(block, jobs)
     assert told["cut_into_part_mm"] < 0.05 and told["rapid_into_material"] == 0 and told["left_on_part_mm"] < 0.1
     stock = Stock(block.size, 0.3)
     for job in jobs:
@@ -75,6 +74,12 @@ def test_a_changed_number_in_the_file_is_found(flavour):
     lines[k] = "X1.234"
     with pytest.raises(mesh.Refused):
         gcode.prove({**files, name: "\n".join(lines)}, jobs)
+
+
+def test_what_no_tool_reaches_is_told():
+    groove = solid((0,), (18, -6), (18, -1), (16, -1), (16, 1), (18, 1), (18, 6), (6,))
+    assert check.hidden(groove, both_sides=True) == pytest.approx(math.pi * (18 ** 2 - 16 ** 2) * 2, rel=0.05)
+    assert check.hidden(POCKET) < 1 and check.hidden(POCKET * (1, -1, -1)) == pytest.approx(math.pi * 81 * 7, rel=0.02)
 
 
 def dxf(path, *lines):
